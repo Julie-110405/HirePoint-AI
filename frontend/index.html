@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HirePoint AI - Intelligent Applicant Screening</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f766e'/><path d='M9 22V10h3.2v4.6h5.6V10H21v12h-3.2v-4.8h-5.6V22z' fill='white'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ============ AUTH SCREEN ============ -->
+<div id="auth-screen" class="auth hidden">
+  <div class="auth-side">
+    <div class="brand brand-lg"><span class="logo">H</span><span>HirePoint <b>AI</b></span></div>
+    <h1>Screen smarter.<br>Hire with confidence.</h1>
+    <p>Upload resumes, let AI extract skills and qualifications, and get ranked, explainable compatibility scores for every applicant.</p>
+    <ul class="auth-points">
+      <li>AI resume analysis powered by Google Gemini</li>
+      <li>Weighted scoring you control per job</li>
+      <li>Automatic flags for missing, duplicate or inconsistent details</li>
+    </ul>
+    <p class="auth-note">AI assists the screening. Final hiring decisions always stay with you.</p>
+  </div>
+  <div class="auth-card">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-auth-tab="login">Sign in</button>
+      <button class="tab" data-auth-tab="register">Create account</button>
+    </div>
+    <form id="login-form" class="form" autocomplete="on">
+      <label>Email<input type="email" name="email" required autocomplete="email" placeholder="you@company.com"></label>
+      <label>Password<input type="password" name="password" required autocomplete="current-password" placeholder="Your password"></label>
+      <div class="form-error" id="login-error"></div>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+    </form>
+    <form id="register-form" class="form hidden" autocomplete="on">
+      <label>Full name<input type="text" name="full_name" required autocomplete="name" placeholder="Juan Dela Cruz"></label>
+      <label>Company / School <span class="muted">(optional)</span><input type="text" name="company" placeholder="Acme Recruiting"></label>
+      <label>Email<input type="email" name="email" required autocomplete="email" placeholder="you@company.com"></label>
+      <label>Password<input type="password" name="password" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"></label>
+      <div class="form-error" id="register-error"></div>
+      <button class="btn btn-primary btn-block" type="submit">Create account</button>
+    </form>
+  </div>
+</div>
+
+<!-- ============ APP SHELL ============ -->
+<div id="app-shell" class="shell hidden">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="logo">H</span><span>HirePoint <b>AI</b></span></div>
+    <nav class="nav">
+      <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>Dashboard</a>
+      <a href="#/jobs" data-nav="jobs"><svg viewBox="0 0 24 24"><path d="M20 6h-4V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zM10 4h4v2h-4V4z"/></svg>Jobs &amp; Screening</a>
+      <a href="#/anomalies" data-nav="anomalies"><svg viewBox="0 0 24 24"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>Anomaly Flags</a>
+      <a href="#/reports" data-nav="reports"><svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>Reports</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="user-chip">
+        <span class="avatar" id="user-avatar">U</span>
+        <div><b id="user-name">User</b><small id="user-company"></small></div>
+      </div>
+      <button class="btn btn-ghost btn-block" id="logout-btn">Sign out</button>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button>
+      <div class="topbar-title" id="page-title">Dashboard</div>
+      <div class="topbar-note">AI assists. You decide.</div>
+    </header>
+    <main id="view" class="view"></main>
+  </div>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast-root" class="toast-root"></div>
+
+<script src="js/config.js"></script>
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
