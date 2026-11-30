@@ -11,7 +11,7 @@ import time
 
 log = logging.getLogger("hirepoint.ai")
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 COMMON_SKILLS = [
     "python", "java", "javascript", "typescript", "c++", "c#", "php", "ruby", "go", "kotlin", "swift",
