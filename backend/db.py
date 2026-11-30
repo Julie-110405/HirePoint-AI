@@ -2,10 +2,14 @@
 import os
 from contextlib import contextmanager
 
+import psycopg2
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
 _pool = None
+
+# Errors that mean "this connection is dead" (Railway's proxy closes idle connections).
+_DEAD = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
 
 def _get_pool():
@@ -25,22 +29,24 @@ def _get_pool():
 def get_conn():
     pool = _get_pool()
     conn = pool.getconn()
-    if conn.closed:  # stale connection, replace it
-        pool.putconn(conn, close=True)
-        conn = pool.getconn()
+    broken = bool(conn.closed)
     try:
         yield conn
         conn.commit()
+    except _DEAD:
+        broken = True          # dead connection: throw it away instead of reusing it
+        raise
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            broken = True
         raise
     finally:
-        pool.putconn(conn)
+        pool.putconn(conn, close=broken or bool(conn.closed))
 
 
-def query(sql, params=None, one=False):
-    """Run SQL. Returns list of dicts (or one dict / None when one=True).
-    For INSERT/UPDATE/DELETE without RETURNING, returns None."""
+def _run(sql, params, one):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(sql, params or ())
@@ -50,3 +56,15 @@ def query(sql, params=None, one=False):
             if one:
                 return rows[0] if rows else None
             return rows
+
+
+def query(sql, params=None, one=False):
+    """Run SQL. Returns list of dicts (or one dict / None when one=True).
+    For INSERT/UPDATE/DELETE without RETURNING, returns None.
+    If a pooled connection turns out to be dead, it is discarded and the query is retried."""
+    for attempt in range(3):
+        try:
+            return _run(sql, params, one)
+        except _DEAD:
+            if attempt == 2:
+                raise
