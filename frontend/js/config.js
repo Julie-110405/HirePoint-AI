@@ -8,7 +8,7 @@
 //              const PRODUCTION_API = "https://hirepoint-api.up.railway.app";
 //              then deploy the frontend folder to Vercel.
 // ---------------------------------------------------------------
-const PRODUCTION_API = "";
+const PRODUCTION_API = "https://exciting-mercy-production-c570cb31.up.railway.app";
 
 window.API_BASE = PRODUCTION_API || (
   (location.hostname === "localhost" || location.hostname === "127.0.0.1")
