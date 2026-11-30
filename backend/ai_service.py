@@ -11,7 +11,7 @@ import time
 
 log = logging.getLogger("hirepoint.ai")
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 COMMON_SKILLS = [
     "python", "java", "javascript", "typescript", "c++", "c#", "php", "ruby", "go", "kotlin", "swift",
@@ -34,7 +34,7 @@ Return ONLY valid JSON with exactly these keys:
   "skills": [short skill strings, technical and soft skills, max 40],
   "education": [{{"degree": string, "level": "High School"|"Associate"|"Bachelor"|"Master"|"Doctorate"|"Other", "field": string or null, "school": string or null, "year": graduation year as integer or null}}],
   "experience": [{{"title": string, "company": string or null, "start": "YYYY-MM" or "YYYY" or null, "end": "YYYY-MM" or "YYYY" or "Present" or null}}],
-  "total_experience_years": number (your best estimate of total years of work experience, 0 if none),
+  "total_experience_years": number (ONLY the years of experience the resume explicitly states, for example "5 years of experience"; use 0 if no number is stated. Do not calculate it from job dates),
   "summary": "two sentence neutral summary of the candidate"
 }}
 Rules: never invent information; use null or [] when something is not in the resume.
@@ -94,6 +94,8 @@ def _call_gemini(prompt):
         except Exception as e:  # network, quota, bad JSON
             last = e
             log.warning("Gemini attempt %s failed: %s", attempt + 1, e)
+            if "RESOURCE_EXHAUSTED" in str(e) or "NOT_FOUND" in str(e):
+                break
             time.sleep(1.5 * (attempt + 1))
     raise last
 
