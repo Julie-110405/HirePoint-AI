@@ -11,7 +11,7 @@ const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").sli
 
 const STATUSES = ["new", "shortlisted", "interview", "hired", "rejected"];
 const EDU_OPTIONS = ["High School", "Associate", "Bachelor", "Master", "Doctorate"];
-const RING_COLORS = { strong: "#16a34a", good: "#0f766e", possible: "#f59e0b", weak: "#dc2626" };
+const RING_COLORS = { strong: "#16a34a", good: "#2563eb", possible: "#f59e0b", weak: "#dc2626" };
 
 function scoreClass(score) {
   score = Number(score);
@@ -72,7 +72,7 @@ function confirmBox(message, okLabel = "Confirm", danger = false) {
 }
 
 // ================================================================== auth
-const state = { user: null };
+const state = { user: null, sub: null, welcome: false };
 
 function showAuth() {
   $("#app-shell").classList.add("hidden");
@@ -84,8 +84,9 @@ function showApp() {
   $("#user-name").textContent = state.user.full_name;
   $("#user-company").textContent = state.user.company || state.user.email;
   $("#user-avatar").textContent = (state.user.full_name || "U").trim().charAt(0).toUpperCase();
+  updatePlanChip();
 }
-function logout() { setToken(null); state.user = null; location.hash = ""; showAuth(); }
+function logout() { setToken(null); state.user = null; state.sub = null; state.welcome = false; location.hash = ""; showAuth(); }
 
 function initAuth() {
   $$("[data-auth-tab]").forEach((btn) => btn.addEventListener("click", () => {
@@ -101,7 +102,9 @@ function initAuth() {
       const body = Object.fromEntries(new FormData(e.target).entries());
       const res = await api(path, { method: "POST", body });
       setToken(res.token); state.user = res.user; e.target.reset();
-      showApp(); route();
+      await loadPlan(); showApp();
+      if (path === "/auth/register") { state.welcome = true; location.hash = "#/billing"; }   // new accounts pick a plan first
+      route();
     } catch (err) { errBox.textContent = err.message; }
     btn.disabled = false;
   });
@@ -119,6 +122,7 @@ const routes = [
   { re: /^#\/jobs\/(\d+)$/, nav: "jobs", title: "Job Screening", fn: viewJobDetail },
   { re: /^#\/anomalies$/, nav: "anomalies", title: "Anomaly Flags", fn: viewAnomalies },
   { re: /^#\/reports(?:\/(\d+))?$/, nav: "reports", title: "Reports & Evaluation", fn: viewReports },
+  { re: /^#\/billing$/, nav: "billing", title: "Plans & Billing", fn: viewBilling },
 ];
 
 async function route() {
@@ -322,9 +326,10 @@ async function viewJobDetail(view, id) {
     <div class="card" style="margin-bottom:20px"><h3>Upload resumes (PDF)</h3>
       ${job.status === "open" ? `
       <div class="dropzone" id="dropzone"><svg viewBox="0 0 24 24"><path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-        <b>Drag &amp; drop PDF resumes here, or click to browse</b><span class="muted">Up to 20 files at once, 10 MB each</span>
+        <b>Drag &amp; drop PDF resumes here, or click to browse</b><span class="muted">Up to ${maxFiles()} files at once, 10 MB each</span>
         <input type="file" id="file-input" accept=".pdf,application/pdf" multiple class="hidden"></div>
       <ul class="file-list" id="file-list"></ul>
+      <div class="usage-hint" id="usage-hint"></div>
       <div class="actions" style="margin-top:14px"><button class="btn btn-primary" id="screen-btn" disabled>Screen with AI</button><button class="btn hidden" id="clear-files">Clear</button></div>
       <div id="upload-status"></div>` : '<div class="notice">This job is closed. Open it from "Edit requirements" to screen more resumes.</div>'}
     </div>
@@ -380,6 +385,7 @@ async function viewJobDetail(view, id) {
   // ----- upload
   const dz = $("#dropzone", view);
   if (!dz) return;
+  drawUsageHint(view);
   const input = $("#file-input", view), listEl = $("#file-list", view), screenBtn = $("#screen-btn", view), clearBtn = $("#clear-files", view);
   const drawFiles = () => {
     listEl.innerHTML = files.map((f, i) => `<li><span>${esc(f.name)} <span class="muted">(${(f.size / 1024).toFixed(0)} KB)</span></span><button class="btn btn-sm" data-rm="${i}">Remove</button></li>`).join("");
@@ -388,8 +394,8 @@ async function viewJobDetail(view, id) {
   };
   const addFiles = (fl) => {
     let skipped = 0;
-    [...fl].forEach((f) => { if (/\.pdf$/i.test(f.name) && f.size <= 10 * 1024 * 1024 && files.length < 20) files.push(f); else skipped++; });
-    if (skipped) toast(`${skipped} file(s) skipped (only PDFs up to 10 MB, max 20 files).`, "error");
+    [...fl].forEach((f) => { if (/\.pdf$/i.test(f.name) && f.size <= 10 * 1024 * 1024 && files.length < maxFiles()) files.push(f); else skipped++; });
+    if (skipped) toast(`${skipped} file(s) skipped (only PDFs up to 10 MB, max ${maxFiles()} files on your plan).`, "error");
     drawFiles();
   };
   dz.onclick = () => input.click();
@@ -412,8 +418,8 @@ async function viewJobDetail(view, id) {
         ${results.map((r) => r.ok
           ? `<div class="result-row"><span class="result-ok">&#10003; ${esc(r.file)} &rarr; ${esc(r.name || "Unnamed")}</span><span>${recBadge(r.recommendation)} <b>${num(r.total_score)}</b>${r.flags ? ` <span class="badge sev-medium">${r.flags} flag${r.flags > 1 ? "s" : ""}</span>` : ""}</span></div>`
           : `<div class="result-row"><span class="result-fail">&#10007; ${esc(r.file)}</span><span class="result-fail">${esc(r.error)}</span></div>`).join("")}</div>`;
-      files = []; drawFiles(); await reload();
-    } catch (e) { status.innerHTML = `<div class="notice" style="margin-top:14px">${esc(e.message)}</div>`; screenBtn.disabled = false; }
+      files = []; drawFiles(); await reload(); await loadPlan(); drawUsageHint(view);
+    } catch (e) { status.innerHTML = `<div class="notice" style="margin-top:14px">${esc(e.message)}${e.status === 402 ? ' <a href="#/billing"><b>View plans</b></a>' : ""}</div>`; screenBtn.disabled = false; clearBtn.classList.remove("hidden"); }
   };
 }
 
@@ -438,7 +444,7 @@ async function applicantModal(id, onChange) {
           `<div><div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px"><span>${l} <span class="muted">(${w}%)</span></span><span>${num(v)}</span></div><div class="bar ${scoreClass(v)}" style="margin-top:6px"><i style="width:${v}%"></i></div></div>`).join("")}</div>` : ""}</div>
     </div>
 
-    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">&#10024; AI recommendation</p><p style="margin:0">${esc(r.ai_summary)}</p></div>` : ""}
+    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">${hasAi() ? "AI recommendation" : "Basic summary"}</p><p style="margin:0">${esc(r.ai_summary)}</p>${hasAi() ? "" : '<p class="upsell">AI-written recommendations are included in the Pro and Business plans. <a href="#/billing">View plans</a></p>'}</div>` : ""}
 
     <div class="detail-sections">
       <div>
@@ -547,13 +553,125 @@ async function viewReports(view, jobId) {
   $$("[data-applicant]", view).forEach((el) => el.addEventListener("click", () => applicantModal(el.dataset.applicant, route)));
 }
 
+
+// ============================================================== billing
+// Companies (recruiters / HR) pay for volume, automation and deeper AI insight. Applicants never pay.
+// Checkout is a DEMO: no card is collected and no money moves.
+const maxFiles = () => (state.sub && state.sub.spec.files_per_upload) || 5;
+const hasAi = () => !state.sub || state.sub.spec.ai_insights;
+const peso = (n) => (Number(n) === 0 ? "Free" : "₱" + Number(n).toLocaleString());
+const PLAN_ORDER = ["free", "pro", "business"];
+
+async function loadPlan() {
+  try { state.sub = await api("/subscription"); if (state.user) state.user.plan = state.sub.plan; }
+  catch (e) { state.sub = null; }
+  updatePlanChip();
+}
+function updatePlanChip() {
+  const chip = $("#plan-chip");
+  if (!chip) return;
+  const p = (state.sub && state.sub.plan) || (state.user && state.user.plan) || "free";
+  chip.textContent = cap(p) + " plan";
+  chip.className = "plan-chip " + p;
+}
+function drawUsageHint(scope) {
+  const el = $("#usage-hint", scope);
+  if (!el || !state.sub) return;
+  const { spec, usage } = state.sub;
+  el.innerHTML = spec.resumes_per_month === null
+    ? `${esc(spec.name)} plan: unlimited resumes this month.`
+    : `${esc(spec.name)} plan: <b>${usage.resumes_this_month}</b> of ${spec.resumes_per_month} resumes used this month. <a href="#/billing">Plans</a>`;
+}
+function planFeatures(p) {
+  const lim = (v, unit) => (v === null ? `Unlimited ${unit}` : `${v} ${unit}`);
+  return [
+    [lim(p.resumes_per_month, "resumes per month"), true],
+    [lim(p.max_jobs, "job postings"), true],
+    [`Batch upload of up to ${p.files_per_upload} resumes`, true],
+    ["Weighted scoring, ranking and anomaly flags", true],
+    ["AI-written recommendation for each applicant", p.ai_insights],
+    ["CSV export of screening results", p.csv_export],
+  ];
+}
+function usageRow(label, used, limit) {
+  const pct = limit === null ? 0 : Math.min(100, (used / limit) * 100);
+  const cls = limit === null ? "" : pct >= 100 ? "weak" : pct >= 80 ? "possible" : "";
+  return `<div><div class="usage-row"><span>${label}</span><span>${used} / ${limit === null ? "unlimited" : limit}</span></div>
+    <div class="bar ${cls}"><i style="width:${limit === null ? 6 : pct}%"></i></div></div>`;
+}
+
+async function viewBilling(view) {
+  await loadPlan();
+  const s = state.sub;
+  if (!s) throw new Error("Could not load your plan. Please try again.");
+  const cur = s.plan;
+  view.innerHTML = `
+    ${state.welcome ? `<div class="card welcome"><h3>Welcome to HirePoint AI, ${esc((state.user.full_name || "").split(" ")[0])}!</h3>
+      <p style="margin:6px 0 14px">Choose a plan to get started. You can begin on Free and upgrade whenever you need more.</p>
+      <button class="btn btn-primary" id="welcome-skip">Continue with Free</button></div>` : ""}
+    <div class="page-head"><div><h2>Plans &amp; Billing</h2>
+      <p>HirePoint AI is billed to companies only. <b>Applicants always apply for free.</b></p></div></div>
+    <div class="card"><h3>Your plan: ${esc(s.spec.name)}</h3>
+      <p class="muted" style="margin:4px 0 0">Usage resets at the start of each month.</p>
+      <div class="usage-grid">
+        ${usageRow("Resumes screened this month", s.usage.resumes_this_month, s.spec.resumes_per_month)}
+        ${usageRow("Job postings", s.usage.jobs, s.spec.max_jobs)}
+      </div></div>
+    <div class="plans-grid">
+      ${s.plans.map((p) => {
+        const isCur = p.key === cur, up = PLAN_ORDER.indexOf(p.key) > PLAN_ORDER.indexOf(cur);
+        return `<div class="plan-card ${isCur ? "current" : ""}">
+          ${isCur ? '<span class="tag">Current plan</span>' : ""}
+          <h3>${esc(p.name)}</h3>
+          <div class="price">${p.price_php === 0 ? "₱0" : peso(p.price_php)}<small> / month</small></div>
+          <p class="tagline">${esc(p.tagline)}</p>
+          <ul class="feature-list">${planFeatures(p).map(([t, on]) => `<li class="${on ? "" : "off"}">${esc(t)}</li>`).join("")}</ul>
+          ${isCur ? '<button class="btn btn-block" disabled>Current plan</button>'
+                  : `<button class="btn btn-block ${up ? "btn-primary" : ""}" data-plan="${p.key}">${up ? "Upgrade to" : "Switch to"} ${esc(p.name)}</button>`}
+        </div>`;
+      }).join("")}
+    </div>
+    <p class="report-note">Demo mode: this project simulates checkout. No card is requested and no real payment is made.</p>
+    <div class="card" style="margin-top:20px"><h3>Billing history</h3>
+      ${s.history.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Status</th></tr></thead><tbody>
+        ${s.history.map((h) => `<tr><td>${fmtDate(h.created_at)}</td><td>${esc(cap(h.plan))}</td><td>${h.amount_php ? peso(h.amount_php) : "₱0"}</td><td><span class="badge b-new">${esc(cap(h.status))}</span></td></tr>`).join("")}
+        </tbody></table></div>` : '<p class="muted">No plan changes yet. You are on the free plan.</p>'}
+    </div>`;
+  const skip = $("#welcome-skip", view);
+  if (skip) skip.onclick = () => { state.welcome = false; location.hash = "#/dashboard"; };
+  $$("[data-plan]", view).forEach((b) => b.addEventListener("click", () => checkoutModal(s.plans.find((p) => p.key === b.dataset.plan))));
+}
+
+function checkoutModal(plan) {
+  const root = openModal({
+    title: `Confirm ${plan.name} plan`,
+    body: `<div class="order">
+        <div><span>Plan</span><b>${esc(plan.name)}</b></div>
+        <div><span>Billing</span><b>Monthly</b></div>
+        <div><span>Total due today</span><b>${plan.price_php === 0 ? "₱0" : peso(plan.price_php)}</b></div>
+      </div>
+      <div class="notice" style="margin-top:16px">Demo mode: no card is needed and no payment is collected.</div>`,
+    footer: `<button class="btn" id="co-no">Cancel</button><button class="btn btn-primary" id="co-yes">${plan.price_php === 0 ? "Switch to Free" : "Confirm demo payment"}</button>`,
+  });
+  $("#co-no", root).onclick = closeModal;
+  $("#co-yes", root).onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      state.sub = await api("/subscription", { method: "POST", body: { plan: plan.key } });
+      state.user.plan = state.sub.plan; updatePlanChip();
+      closeModal(); toast(`You are now on the ${plan.name} plan.`, "success");
+      if (state.welcome) { state.welcome = false; location.hash = "#/dashboard"; } else route();
+    } catch (er) { toast(er.message, "error"); e.target.disabled = false; }
+  };
+}
+
 // ================================================================= start
 (async function init() {
   initAuth();
   if (!getToken()) { showAuth(); return; }
   try {
     const { user } = await api("/auth/me");
-    state.user = user; showApp(); route();
+    state.user = user; await loadPlan(); showApp(); route();
   } catch (e) {
     if (e.status === 0) { showAuth(); $("#login-error").textContent = e.message; }
     else { setToken(null); showAuth(); }

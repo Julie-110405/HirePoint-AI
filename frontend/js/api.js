@@ -35,7 +35,11 @@ async function api(path, { method = "GET", body, form } = {}) {
 
 async function downloadFile(path, filename) {
   const res = await fetch(window.API_BASE + "/api" + path, { headers: { Authorization: "Bearer " + getToken() } });
-  if (!res.ok) throw new ApiError("Download failed.", res.status);
+  if (!res.ok) {
+    let msg = "Download failed.";
+    try { const d = await res.json(); if (d && d.error) msg = d.error; } catch (e) { /* no body */ }
+    throw new ApiError(msg, res.status);
+  }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");

@@ -4,27 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HirePoint AI - Intelligent Applicant Screening</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f766e'/><path d='M9 22V10h3.2v4.6h5.6V10H21v12h-3.2v-4.8h-5.6V22z' fill='white'/></svg>">
+  <link rel="icon" type="image/svg+xml" href="img/hirepoint-icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 
 <!-- ============ AUTH SCREEN ============ -->
 <div id="auth-screen" class="auth hidden">
-  <div class="auth-side">
-    <div class="brand brand-lg"><span class="logo">H</span><span>HirePoint <b>AI</b></span></div>
-    <h1>Screen smarter.<br>Hire with confidence.</h1>
-    <p>Upload resumes, let AI extract skills and qualifications, and get ranked, explainable compatibility scores for every applicant.</p>
-    <ul class="auth-points">
-      <li>AI resume analysis powered by Google Gemini</li>
-      <li>Weighted scoring you control per job</li>
-      <li>Automatic flags for missing, duplicate or inconsistent details</li>
-    </ul>
-    <p class="auth-note">AI assists the screening. Final hiring decisions always stay with you.</p>
-  </div>
+  <div class="auth-main">
+    <a class="brandmark" href="./" aria-label="HirePoint AI"><img src="img/hirepoint-icon.svg" alt=""><span class="wordmark">HirePoint</span><span class="ai-badge">AI</span></a>
+    <div class="auth-copy">
+      <h1>Smarter screening.<br>Better hires.</h1>
+      <p class="lead">AI-powered applicant screening for modern teams.</p>
+    </div>
   <div class="auth-card">
     <div class="tabs" role="tablist">
       <button class="tab active" data-auth-tab="login">Sign in</button>
@@ -44,18 +39,32 @@
       <div class="form-error" id="register-error"></div>
       <button class="btn btn-primary btn-block" type="submit">Create account</button>
     </form>
+    </div>
+    <ul class="auth-steps">
+      <li><span>1</span>Upload resumes</li>
+      <li><span>2</span>Get ranked scores</li>
+      <li><span>3</span>Review &amp; shortlist</li>
+    </ul>
+    <p class="auth-note">AI assists the screening. Final hiring decisions always stay with you.</p>
+  </div>
+  <div class="auth-visual" aria-hidden="true">
+    <div class="arch"><i></i></div>
+    <img class="hero-person" src="img/hero-person.png" alt="">
+    <div class="chip chip-1"><span class="dot">94</span><div><b>Strong match</b><small>Junior Web Developer</small></div></div>
+    <div class="chip chip-2 warn"><span class="dot">!</span><div><b style="font-size:15px">2 flags found</b><small>Duplicate record, missing dates</small></div></div>
   </div>
 </div>
 
 <!-- ============ APP SHELL ============ -->
 <div id="app-shell" class="shell hidden">
   <aside class="sidebar" id="sidebar">
-    <div class="brand"><span class="logo">H</span><span>HirePoint <b>AI</b></span></div>
+    <div class="brand"><img class="logo" src="img/hirepoint-icon-on-dark.svg" alt=""><span>HirePoint <b>AI</b></span></div>
     <nav class="nav">
       <a href="#/dashboard" data-nav="dashboard"><svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>Dashboard</a>
       <a href="#/jobs" data-nav="jobs"><svg viewBox="0 0 24 24"><path d="M20 6h-4V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2H4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zM10 4h4v2h-4V4z"/></svg>Jobs &amp; Screening</a>
       <a href="#/anomalies" data-nav="anomalies"><svg viewBox="0 0 24 24"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>Anomaly Flags</a>
       <a href="#/reports" data-nav="reports"><svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>Reports</a>
+      <a href="#/billing" data-nav="billing"><svg viewBox="0 0 24 24"><path d="M20 4H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V6c0-1.11-.89-2-2-2zm0 14H4v-6h16v6zm0-10H4V6h16v2z"/></svg>Plans &amp; Billing</a>
     </nav>
     <div class="sidebar-foot">
       <div class="user-chip">
@@ -70,6 +79,7 @@
       <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg></button>
       <div class="topbar-title" id="page-title">Dashboard</div>
       <div class="topbar-note">AI assists. You decide.</div>
+      <a class="plan-chip free" id="plan-chip" href="#/billing">Free plan</a>
     </header>
     <main id="view" class="view"></main>
   </div>

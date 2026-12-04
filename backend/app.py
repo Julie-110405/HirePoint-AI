@@ -30,6 +30,7 @@ from werkzeug.utils import secure_filename
 import ai_service
 import anomaly
 import db
+import plans
 import scoring
 from resume_parser import extract_pdf_text
 
@@ -109,6 +110,42 @@ def own_applicant(applicant_id):
     return db.query(
         """SELECT a.* FROM applicants a JOIN jobs j ON j.id=a.job_id
            WHERE a.id=%s AND j.user_id=%s""", (applicant_id, g.user_id), one=True)
+
+
+# ============================================================ subscription
+def upgrade_err(message):
+    """402 = a plan limit was reached. The frontend shows an 'Upgrade' link when it sees upgrade=True."""
+    return jsonify(error=message, upgrade=True), 402
+
+
+def current_plan(user_id=None):
+    row = db.query("SELECT plan FROM users WHERE id=%s", (user_id or g.user_id,), one=True)
+    return plans.get_plan(row["plan"] if row else None)
+
+
+def usage_for(user_id):
+    month = db.query(
+        """SELECT COUNT(*) AS n FROM applicants a JOIN jobs j ON j.id=a.job_id
+           WHERE j.user_id=%s AND a.created_at >= date_trunc('month', NOW())""", (user_id,), one=True)
+    jobs = db.query("SELECT COUNT(*) AS n FROM jobs WHERE user_id=%s", (user_id,), one=True)
+    return {"resumes_this_month": int(month["n"]), "jobs": int(jobs["n"])}
+
+
+def ensure_subscription_schema():
+    """Adds the subscription columns/table if they are missing, so deploying the code
+    never breaks because the SQL was not run first. Safe to run many times."""
+    try:
+        db.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan VARCHAR(20) NOT NULL DEFAULT 'free'")
+        db.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS plan_started_at TIMESTAMP")
+        db.query("""CREATE TABLE IF NOT EXISTS subscriptions (
+                      id         SERIAL PRIMARY KEY,
+                      user_id    INTEGER     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      plan       VARCHAR(20) NOT NULL,
+                      amount_php INTEGER     NOT NULL DEFAULT 0,
+                      status     VARCHAR(20) NOT NULL DEFAULT 'demo',
+                      created_at TIMESTAMP   NOT NULL DEFAULT NOW())""")
+    except Exception as e:  # another worker may be doing the same thing at the same moment
+        log.warning("Subscription schema check skipped: %s", e)
 
 
 def clean_str(v, n):
@@ -194,7 +231,7 @@ def run_anomaly_checks(job, applicant, stated_years=None, ai_used=True):
     return flags
 
 
-def process_resume(job, file_storage):
+def process_resume(job, file_storage, deep=True):
     data = file_storage.read()
     filename = secure_filename(file_storage.filename or "resume.pdf") or "resume.pdf"
     if not data:
@@ -217,7 +254,8 @@ def process_resume(job, file_storage):
         (job["id"], p["full_name"], p["email"], p["phone"], p["location"], filename, file_hash, text,
          p["skills"], Json(p["education"]), Json(p["experience"]), years, p["summary"]), one=True)
 
-    scores = save_result(job, row, use_ai=ai_used)
+    # Free plan: skip the second Gemini call (AI-written recommendation) and use the rule-based summary.
+    scores = save_result(job, row, use_ai=ai_used and deep)
     flags = run_anomaly_checks(job, row, p["stated_years"], ai_used)
     return {"applicant_id": row["id"], "name": row["full_name"], "total_score": scores["total_score"],
             "recommendation": scores["recommendation"], "flags": len(flags), "ai_used": ai_used}
@@ -238,7 +276,7 @@ def register():
         return err("An account with this email already exists.", 409)
     user = db.query(
         "INSERT INTO users (full_name,email,password_hash,company) VALUES (%s,%s,%s,%s) "
-        "RETURNING id, full_name, email, company",
+        "RETURNING id, full_name, email, company, plan",
         (name, email, generate_password_hash(pw), clean_str(d.get("company"), 160)), one=True)
     return jsonify(token=make_token(user["id"]), user=user), 201
 
@@ -251,13 +289,13 @@ def login():
     if not user or not check_password_hash(user["password_hash"], pw):
         return err("Incorrect email or password.", 401)
     return jsonify(token=make_token(user["id"]),
-                   user={k: user[k] for k in ("id", "full_name", "email", "company")})
+                   user={k: user[k] for k in ("id", "full_name", "email", "company", "plan")})
 
 
 @app.get("/api/auth/me")
 @login_required
 def me():
-    user = db.query("SELECT id, full_name, email, company FROM users WHERE id=%s", (g.user_id,), one=True)
+    user = db.query("SELECT id, full_name, email, company, plan FROM users WHERE id=%s", (g.user_id,), one=True)
     if not user:
         return err("Account not found.", 401)
     return jsonify(user=user)
@@ -358,6 +396,10 @@ def create_job():
     p, msg = read_job_payload(request.get_json(silent=True) or {})
     if msg:
         return err(msg)
+    plan = current_plan()
+    if plan["max_jobs"] is not None and usage_for(g.user_id)["jobs"] >= plan["max_jobs"]:
+        return upgrade_err(f"The {plan['name']} plan allows {plan['max_jobs']} job postings. "
+                           "Upgrade your plan to create more.")
     job = db.query(
         """INSERT INTO jobs (user_id,title,department,location,employment_type,description,required_skills,
                              min_education,min_experience_years,weight_skills,weight_education,weight_experience,status)
@@ -429,13 +471,23 @@ def upload_resumes(job_id):
         return err("Please choose at least one PDF resume.")
     if len(files) > MAX_FILES_PER_UPLOAD:
         return err(f"Upload at most {MAX_FILES_PER_UPLOAD} resumes at a time.")
+    plan = current_plan()
+    if len(files) > plan["files_per_upload"]:
+        return upgrade_err(f"The {plan['name']} plan screens up to {plan['files_per_upload']} resumes per upload. "
+                           "Upgrade for larger batches.")
+    if plan["resumes_per_month"] is not None:
+        left = plan["resumes_per_month"] - usage_for(g.user_id)["resumes_this_month"]
+        if len(files) > max(left, 0):
+            return upgrade_err(f"You have {max(left, 0)} resume(s) left this month on the {plan['name']} plan "
+                               f"(limit {plan['resumes_per_month']}). Upgrade to keep screening.")
+    deep = plan["ai_insights"]
     results = []
     for f in files:
         name = f.filename or "resume.pdf"
         try:
             if not name.lower().endswith(".pdf"):
                 raise ValueError("Only PDF files are accepted.")
-            results.append({"file": name, "ok": True, **process_resume(job, f)})
+            results.append({"file": name, "ok": True, **process_resume(job, f, deep)})
         except ValueError as e:
             results.append({"file": name, "ok": False, "error": str(e)})
         except Exception:
@@ -512,7 +564,7 @@ def rescreen_applicant(applicant_id):
     if not a:
         return err("Applicant not found.", 404)
     job = own_job(a["job_id"])
-    scores = save_result(job, a, use_ai=True)
+    scores = save_result(job, a, use_ai=current_plan()["ai_insights"])
     run_anomaly_checks(job, a)
     return jsonify(ok=True, total_score=scores["total_score"])
 
@@ -572,6 +624,8 @@ def job_report_csv(job_id):
     job = own_job(job_id)
     if not job:
         return err("Job not found.", 404)
+    if not current_plan()["csv_export"]:
+        return upgrade_err("CSV export is available on the Pro and Business plans.")
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["Rank", "Name", "Email", "Phone", "Total Score", "Skills Score", "Education Score",
@@ -586,6 +640,44 @@ def job_report_csv(job_id):
     fname = re.sub(r"[^A-Za-z0-9_-]+", "_", job["title"]) or "report"
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="screening_{fname}.csv"'})
+
+
+# ============================================================ subscription
+def subscription_payload(user_id):
+    plan = current_plan(user_id)
+    history = db.query(
+        "SELECT id, plan, amount_php, status, created_at FROM subscriptions WHERE user_id=%s "
+        "ORDER BY created_at DESC, id DESC LIMIT 10", (user_id,))
+    return {"plan": plan["key"], "spec": plan, "plans": plans.public_plans(),
+            "usage": usage_for(user_id), "history": history}
+
+
+@app.get("/api/plans")
+def list_plans():
+    """Public: the plans companies can subscribe to. Applicants never pay."""
+    return jsonify(plans=plans.public_plans())
+
+
+@app.get("/api/subscription")
+@login_required
+def get_subscription():
+    return jsonify(subscription_payload(g.user_id))
+
+
+@app.post("/api/subscription")
+@login_required
+def change_subscription():
+    """DEMO checkout: switches the plan and records a 'demo' transaction. No card data is collected
+    and no real payment is made. A real payment gateway would confirm payment before this update."""
+    d = request.get_json(silent=True) or {}
+    key = (d.get("plan") or "").strip().lower()
+    if key not in plans.PLANS:
+        return err("Unknown plan.")
+    plan = plans.PLANS[key]
+    db.query("UPDATE users SET plan=%s, plan_started_at=NOW() WHERE id=%s", (key, g.user_id))
+    db.query("INSERT INTO subscriptions (user_id, plan, amount_php, status) VALUES (%s,%s,%s,'demo')",
+             (g.user_id, key, plan["price_php"]))
+    return jsonify(subscription_payload(g.user_id))
 
 
 # ===================================================================== misc
@@ -615,6 +707,9 @@ def static_files(path):
     if path.startswith("api/") or not (FRONTEND_DIR / path).is_file():
         return err("Not found.", 404)
     return send_from_directory(FRONTEND_DIR, path)
+
+
+ensure_subscription_schema()   # adds the plan column / subscriptions table if missing
 
 
 if __name__ == "__main__":
