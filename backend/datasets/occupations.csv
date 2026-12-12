@@ -1,0 +1,13 @@
+industry,title,skills,education,years,reference
+IT,Web Developer,html|css|javascript|sql|git,Bachelor,1,https://psa.gov.ph/classification/psoc
+BPO,Customer Service Representative,customer service|communication|crm|computer literacy|complaint handling,High School,0,https://www.tesda.gov.ph/
+Hospitality,Hotel Receptionist,guest relations|reservation management|customer service|front office|communication,High School,1,https://www.tesda.gov.ph/
+Finance,Bookkeeper,bookkeeping|accounting|excel|journal entries|financial reporting,Associate,1,https://www.tesda.gov.ph/
+Retail,Sales Associate,sales|customer service|pos operation|inventory management|cash handling,High School,0,https://psa.gov.ph/classification/psoc
+Food,Cook,food preparation|food safety|sanitation|menu planning|kitchen operations,High School,1,https://www.tesda.gov.ph/
+Construction,Electrician,electrical installation|wiring|troubleshooting|electrical safety|testing,Associate,1,https://www.tesda.gov.ph/
+Logistics,Warehouse Clerk,inventory management|stock control|warehouse operations|data entry|logistics,High School,1,https://psa.gov.ph/classification/psoc
+Administration,Office Assistant,word|excel|data entry|documentation|communication,High School,0,https://psa.gov.ph/classification/psoc
+Manufacturing,Machine Operator,machine operation|quality control|equipment maintenance|workplace safety|production,High School,1,https://psa.gov.ph/classification/psoc
+Marketing,Marketing Assistant,marketing|seo|content planning|data analysis|communication,Bachelor,0,https://psa.gov.ph/classification/psoc
+HR,HR Assistant,recruitment|payroll|documentation|labor relations|excel,Bachelor,0,https://psa.gov.ph/classification/psoc

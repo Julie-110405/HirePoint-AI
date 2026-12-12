@@ -1,221 +1,30 @@
-HirePoint AI is an AI-powered recruitment and applicant screening system built using Python Flask, PostgreSQL, HTML, CSS, JavaScript, and Google Gemini API.
+# HirePoint AI — non-generative prototype
+Existing Flask / PostgreSQL / HTML application, with local Random Forest classification, TF-IDF cosine similarity over skill terms, and deterministic dictionary/regex resume extraction and explanations. No external AI API. The final score blends 50% model estimate and 50% existing recruiter-weighted score. All plans use the model; paid demo plans show additional breakdown and retain existing export limits. No real payments.
 
-1. Prerequisites
-
-Install the following software before running the project:
-
-- Visual Studio Code
-- Python 3.12
-- Git
-- Node.js and npm
-- Railway CLI
-- Live Server extension for VS Code
-
-To install Railway CLI, open a terminal and run:
+## Windows VS Code setup
+Open the extracted `hirepoint-ai` folder. Install Python 3.11–3.13. In PowerShell:
 
 ```powershell
-npm install -g @railway/cli
-```
-
-
-
-
-2. Clone the Repository
-
-1. Open the HirePoint-AI repository on GitHub.
-2. Click the green **Code** button.
-3. Copy the HTTPS repository URL.
-4. Open Visual Studio Code.
-5. Press `Ctrl + Shift + P`.
-6. Search for and select `Git: Clone`.
-7. Paste the repository URL.
-8. Select a folder where the project will be saved.
-9. Open the cloned project in VS Code.
-
-Make sure the opened project folder contains the `backend`, `database`, and `frontend` folders.
-
-
-
-
-3. Install Python Dependencies
-
-Open a terminal in VS Code by selecting **Terminal > New Terminal**.
-
-Run:
-
-```powershell
-python -m pip install -r backend/requirements.txt
-```
-
-Wait until the installation is complete.
-
-
-
-
-
-4. Configure Environment Variables
-
-Run:
-
-```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 Copy-Item backend/.env.example backend/.env
 ```
-
-Open the `.env` file inside the `backend` folder.
-
-Request the required environment variable values from the project owner through a secure channel.
-
-For local development, the database connection must use:
-
-- Host: `127.0.0.1`
-- Port: `15432`
-- Database: `railway`
-- Username: `postgres`
-
-Use the database password provided by the project owner. Configure the remaining environment variables, including the Gemini API key and secret key, according to `.env.example`.
-
-**Important:** Never upload or commit the `.env` file to GitHub.
-
-
-
-
-5. Set Up Railway Access (One-Time Setup)
-
-All members will use the existing shared Railway PostgreSQL database named `hirepoint-db`.
-
-Ask the project owner to grant access to the Railway project.
-
-Authenticate Railway CLI:
+Edit backend/.env: set DATABASE_URL to your Railway PostgreSQL DATABASE_PUBLIC_URL (not the private network URL), set SECRET_KEY to a long random secret, and configure CORS_ORIGINS. Never commit this file. If you already have a working .env, reuse its database URL and secret, removing old AI API settings. Back up Railway before running schema changes.
 
 ```powershell
-railway login
+.\.venv\Scripts\python.exe database/init_db.py
+.\.venv\Scripts\python.exe tests/test_logic.py
+.\.venv\Scripts\python.exe backend/app.py
 ```
+Open http://localhost:5000 and http://localhost:5000/api/health (database and model_ready should be true). The included model is already trained. Optional reproducible synthetic retraining: `.\.venv\Scripts\python.exe training/train_model.py` (restart app afterwards). If using macOS/Linux, use `python3 -m venv .venv` and `.venv/bin/python` instead.
 
-Complete the authentication process in your browser.
+## Railway
+`database/railway_update.sql` is the existing idempotent schema including subscription columns; no new columns are needed for the model. Run it using a PostgreSQL SQL client connected to Railway, or use init_db.py above (same schema). It does not intentionally delete records. Keep the backend directory as the deployment root, including datasets and models; install requirements and start `gunicorn app:app`. Set DATABASE_URL and SECRET_KEY in Railway variables. Existing frontend config points to the original production backend; verify/update that URL before deploying frontend separately. For old applicant scores, open each job and click Recalculate scores; old stored resume extraction and summaries may still reflect the previous implementation until reviewed/replaced. New uploads use only local extraction. Do not use real applicant records for testing without permission.
 
-If you do not have an existing SSH key, generate one:
+## Limitations and validation
+See backend/datasets/README.md. Synthetic training labels are rubric-derived, not independent recruiter labels; public Philippine reference portals are not actual downloaded datasets. This is a classroom prototype pending professor approval, not a validated hiring system. Parser supports text PDFs and limited date/education patterns; scanned PDFs unsupported, and experience relevance, licenses and missing evidence require manual verification. No protected personal fields are intentionally used as model features. Recruiters must review original evidence; do not automatically reject applicants. Local logic tests and Python/JS syntax checks passed; live Railway, browser flows, and full Flask integration were not tested in the build environment (Flask dependency unavailable). spaCy was not included: deterministic extraction was chosen to avoid external model downloads. Existing authentication, jobs, reports and subscription routes were retained, not comprehensively verified.
 
-```powershell
-ssh-keygen -t ed25519
-```
-
-Accept the default file location. Do not overwrite an existing SSH key.
-
-Register your public SSH key with Railway:
-
-```powershell
-railway ssh keys add --key "$HOME\.ssh\id_ed25519.pub" --name "HirePoint-Laptop"
-```
-
-If authentication or SSH registration fails, contact the project owner before proceeding.
-
-
-
-
-
-6. Run HirePoint AI
-
-Two terminals must remain running during local development.
-
-### Terminal 1 — Connect to the Railway Database
-
-Run:
-
-```powershell
-railway connect hirepoint-db --project 57a3f3b7-f246-493f-b8ef-38cdc86ee36d --environment production --tunnel-only --port 15432
-```
-
-Wait for:
-
-```text
-PostgreSQL tunnel open
-```
-
-Do not close this terminal.
-
-### Terminal 2 — Start the Flask Backend
-
-Click the `+` button in the VS Code terminal panel to open another terminal.
-
-Run:
-
-```powershell
-python backend/app.py
-```
-
-Wait for:
-
-```text
-Running on http://127.0.0.1:5000
-```
-
-Do not close this terminal.
-
-### Open the Frontend
-
-1. Open the `frontend` folder in VS Code.
-2. Locate the main HTML page.
-3. Right-click the HTML file.
-4. Select **Open with Live Server**.
-5. The website should open automatically in your browser.
-
-You can now test the website's registration, login, and other features.
-
-## 7. Daily Startup Commands
-
-After completing the initial setup, only the following commands are required whenever running the project locally.
-
-**Terminal 1:**
-
-```powershell
-railway connect hirepoint-db --project 57a3f3b7-f246-493f-b8ef-38cdc86ee36d --environment production --tunnel-only --port 15432
-```
-
-**Terminal 2:**
-
-```powershell
-python backend/app.py
-```
-
-Open the frontend using Live Server.
-
-If Railway authentication has expired, authenticate again before connecting.
-
-
-
-
-8. Troubleshooting
-
-| Problem | Solution |
-|---|---|
-| Cannot reach the server | Check if the Flask backend is running. |
-| Database connection failed | Check if the Railway tunnel is running. |
-| Module not found | Install the Python dependencies again. |
-| Unauthorized Railway access | Check Railway authentication and project permissions. |
-| Missing environment variables | Check the `backend/.env` file. |
-
-
-
-
-9. Important Reminders
-
-- All members use the same Railway database.
-- Database changes may affect other group members.
-- Do not delete or reset shared database tables.
-- Do not commit passwords, API keys, or `.env` files.
-- Use dummy applicant information during testing.
-- Keep both terminals running while using the website.
-- Press `Ctrl + C` in each terminal when finished.
-
-
-
-
-10. Deployment
-
-- Frontend: Vercel
-- Backend: Railway
-- Database: Railway PostgreSQL
-- Version Control: GitHub
-- AI Integration: Google Gemini API
-
-Once the frontend and backend are fully deployed and configured, users can access the website without running local terminals.
+## File changes
+Modified: backend/ai_service.py, backend/scoring.py, backend/app.py, backend/plans.py, backend/requirements.txt, backend/.env.example, frontend/js/app.js, tests/test_logic.py, README.md.
+Added: backend/ml_service.py, backend/datasets/occupations.csv, backend/datasets/labeled_matches.csv, backend/datasets/README.md, backend/models/match_model.joblib, backend/models/evaluation.json, training/train_model.py, database/railway_update.sql.
+Excluded from delivery: private backend/.env, Git metadata and Python caches. Other source files retained.

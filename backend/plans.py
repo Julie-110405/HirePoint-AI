@@ -3,7 +3,7 @@
 Business model: recruiters / HR teams (companies) are the paying users.
 Applicants never pay and never need an account.
 Plans differ in volume (resumes per month, active jobs), automation (files per upload)
-and depth of AI insight (AI-written recommendations, CSV export).
+and depth of AI insight (Detailed model score breakdowns, CSV export).
 
 Checkout is a DEMO: no real payment is collected (see POST /api/subscription in app.py).
 """
@@ -17,7 +17,7 @@ PLANS = {
         "resumes_per_month": 20,      # None = unlimited
         "max_jobs": 2,                # None = unlimited
         "files_per_upload": 5,
-        "ai_insights": False,         # AI-written recommendation per applicant
+        "ai_insights": False,         # Detailed model score breakdown per applicant
         "csv_export": False,
     },
     "pro": {

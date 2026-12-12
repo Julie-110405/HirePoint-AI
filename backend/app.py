@@ -254,7 +254,7 @@ def process_resume(job, file_storage, deep=True):
         (job["id"], p["full_name"], p["email"], p["phone"], p["location"], filename, file_hash, text,
          p["skills"], Json(p["education"]), Json(p["experience"]), years, p["summary"]), one=True)
 
-    # Free plan: skip the second Gemini call (AI-written recommendation) and use the rule-based summary.
+    # All plans use the local model; paid plans include score breakdown.
     scores = save_result(job, row, use_ai=ai_used and deep)
     flags = run_anomaly_checks(job, row, p["stated_years"], ai_used)
     return {"applicant_id": row["id"], "name": row["full_name"], "total_score": scores["total_score"],
@@ -452,7 +452,7 @@ def rescreen_job(job_id):
         return err("Job not found.", 404)
     rows = db.query("SELECT * FROM applicants WHERE job_id=%s", (job_id,))
     for a in rows:
-        save_result(job, a, use_ai=False)
+        save_result(job, a, use_ai=current_plan()["ai_insights"])
         run_anomaly_checks(job, a)
     return jsonify(ok=True, rescreened=len(rows))
 
@@ -689,9 +689,13 @@ def health():
     except Exception as e:
         log.error("DB check failed: %s", e)
         db_ok = False
-    key = os.getenv("GEMINI_API_KEY", "")
-    return jsonify(status="ok" if db_ok else "database_error", database=db_ok,
-                   gemini_configured=bool(key) and not key.startswith("your-"), model=ai_service.MODEL)
+    from ml_service import load_model
+    try:
+        load_model()
+        model_ok = True
+    except Exception:
+        model_ok = False
+    return jsonify(status="ok" if db_ok and model_ok else "error", database=db_ok, model_ready=model_ok, model=ai_service.MODEL)
 
 
 # Serve the frontend too when running locally (so one command starts everything).
@@ -713,4 +717,4 @@ ensure_subscription_schema()   # adds the plan column / subscriptions table if m
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)), debug=True)
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)), debug=os.getenv("FLASK_DEBUG") == "1")

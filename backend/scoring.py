@@ -5,6 +5,7 @@ total = skills_score*w_skills + education_score*w_education + experience_score*w
 """
 import re
 from datetime import date
+from ml_service import predict, similarity
 
 ALIASES = {
     "js": "javascript", "es6": "javascript", "ecmascript": "javascript",
@@ -188,9 +189,12 @@ def score_applicant(job, applicant):
     e = score_education(job.get("min_education"), applicant.get("education"))
     x = score_experience(job.get("min_experience_years"), applicant.get("total_experience_years"))
     ws, we, wx = job["weight_skills"], job["weight_education"], job["weight_experience"]
-    total = round((s * ws + e * we + x * wx) / 100, 2)
+    baseline = round((s * ws + e * we + x * wx) / 100, 2)
+    sim = similarity([norm_skill(k) for k in job.get("required_skills", [])], [norm_skill(k) for k in applicant.get("skills", [])])
+    ml = predict(s, e, x, sim)
+    total = round(0.5 * baseline + 0.5 * ml, 2)
     return {
         "skills_score": s, "education_score": e, "experience_score": x,
-        "total_score": total, "matched_skills": matched, "missing_skills": missing,
+        "total_score": total, "ml_score": ml, "baseline_score": baseline, "matched_skills": matched, "missing_skills": missing,
         "recommendation": recommendation_for(total),
     }

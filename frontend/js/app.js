@@ -234,7 +234,7 @@ function jobModal(job, onSaved) {
         <label>Minimum education<select name="min_education">${EDU_OPTIONS.map((o) => `<option ${o === j.min_education ? "selected" : ""}>${o}</option>`).join("")}</select></label>
         <label>Minimum experience (years)<input type="number" name="min_experience_years" min="0" max="50" step="0.5" value="${Number(j.min_experience_years)}"></label>
       </div>
-      <div class="weight-box"><b>Scoring weights</b> <span class="muted">- how much each factor counts toward the compatibility score</span>
+      <div class="weight-box"><b>Scoring weights</b> <span class="muted">- weights for the baseline (50% of final score)</span>
         ${[["weight_skills", "Skills"], ["weight_education", "Education"], ["weight_experience", "Experience"]].map(([k, l]) => `
           <div class="weight-row"><span>${l}</span><input type="range" min="0" max="100" step="5" name="${k}" value="${j[k]}"><b data-out="${k}">${j[k]}%</b></div>`).join("")}
         <div class="weight-total" id="weight-total"></div></div>
@@ -414,7 +414,7 @@ async function viewJobDetail(view, id) {
       const { results } = await api(`/jobs/${id}/upload`, { method: "POST", form });
       const okCount = results.filter((r) => r.ok).length, noAi = results.filter((r) => r.ok && !r.ai_used).length;
       status.innerHTML = `<div style="margin-top:14px"><b>${okCount} of ${results.length} resume(s) screened.</b>
-        ${noAi ? `<div class="notice" style="margin:10px 0">AI was unavailable for ${noAi} file(s), so basic keyword extraction was used. Check your GEMINI_API_KEY in backend/.env.</div>` : ""}
+        ${noAi ? `<div class="notice" style="margin:10px 0">AI was unavailable for ${noAi} file(s), so basic keyword extraction was used. Review the original resume.</div>` : ""}
         ${results.map((r) => r.ok
           ? `<div class="result-row"><span class="result-ok">&#10003; ${esc(r.file)} &rarr; ${esc(r.name || "Unnamed")}</span><span>${recBadge(r.recommendation)} <b>${num(r.total_score)}</b>${r.flags ? ` <span class="badge sev-medium">${r.flags} flag${r.flags > 1 ? "s" : ""}</span>` : ""}</span></div>`
           : `<div class="result-row"><span class="result-fail">&#10007; ${esc(r.file)}</span><span class="result-fail">${esc(r.error)}</span></div>`).join("")}</div>`;
@@ -444,7 +444,7 @@ async function applicantModal(id, onChange) {
           `<div><div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px"><span>${l} <span class="muted">(${w}%)</span></span><span>${num(v)}</span></div><div class="bar ${scoreClass(v)}" style="margin-top:6px"><i style="width:${v}%"></i></div></div>`).join("")}</div>` : ""}</div>
     </div>
 
-    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">${hasAi() ? "AI recommendation" : "Basic summary"}</p><p style="margin:0">${esc(r.ai_summary)}</p>${hasAi() ? "" : '<p class="upsell">AI-written recommendations are included in the Pro and Business plans. <a href="#/billing">View plans</a></p>'}</div>` : ""}
+    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">${hasAi() ? "AI recommendation" : "Basic summary"}</p><p style="margin:0">${esc(r.ai_summary)}</p>${hasAi() ? "" : '<p class="upsell">Detailed model score breakdowns are included in the Pro and Business plans. <a href="#/billing">View plans</a></p>'}</div>` : ""}
 
     <div class="detail-sections">
       <div>
@@ -546,7 +546,7 @@ async function viewReports(view, jobId) {
             <td>${scoreCell(a.total_score)}</td><td>${num(a.skills_score)}</td><td>${num(a.education_score)}</td><td>${num(a.experience_score)}</td>
             <td>${recBadge(a.recommendation)}</td><td style="max-width:360px;color:var(--ink-2)">${esc(a.ai_summary || "")}</td></tr>`).join("")}</tbody></table></div>`
           : emptyState("No applicants yet", "Upload resumes on the job page to generate rankings.")}
-        <p class="report-note">Generated ${new Date().toLocaleString()}. Scores are weighted: skills ${job.weight_skills}%, education ${job.weight_education}%, experience ${job.weight_experience}%. AI-generated recommendations support, but never replace, the recruiter's decision.</p></div>
+        <p class="report-note">Generated ${new Date().toLocaleString()}. Scores blend 50% model estimate and 50% recruiter-weighted baseline: skills ${job.weight_skills}%, education ${job.weight_education}%, experience ${job.weight_experience}%. Model-based recommendations support, but never replace, the recruiter's decision.</p></div>
     </div>`;
   $("#r-print", view).onclick = () => window.print();
   $("#r-csv", view).onclick = () => downloadFile(`/reports/job/${jobId}/csv`, `screening_${job.title.replace(/\W+/g, "_")}.csv`).catch((e) => toast(e.message, "error"));
@@ -589,7 +589,7 @@ function planFeatures(p) {
     [lim(p.max_jobs, "job postings"), true],
     [`Batch upload of up to ${p.files_per_upload} resumes`, true],
     ["Weighted scoring, ranking and anomaly flags", true],
-    ["AI-written recommendation for each applicant", p.ai_insights],
+    ["Detailed model score breakdown for each applicant", p.ai_insights],
     ["CSV export of screening results", p.csv_export],
   ];
 }
