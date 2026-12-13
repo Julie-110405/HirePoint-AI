@@ -7,6 +7,9 @@ const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (x) => Math.round(Number(x) || 0);
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+const closeDate = (job) => job.screening_closed_at
+  ? `Closed ${new Date(job.screening_closed_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})}`
+  : "Closing date unavailable";
 const cap = (s) => String(s || "").charAt(0).toUpperCase() + String(s || "").slice(1);
 
 const DECISIONS = { new: "Pending Review", shortlisted: "Shortlisted for Interview", rejected: "Not Advanced" };
@@ -28,6 +31,7 @@ function screeningDecision(applicant, guidance, closed) {
     <p class="decision-caption">AI Recommendation</p>${recommendationCard(guidance)}
     <label class="decision-caption">Screening decision<select class="status-select" ${closed ? "disabled" : ""}>${decisionOptions(applicant.status)}</select></label>
     <span class="sub" aria-live="polite">${applicant.decision_reviewed_at ? "Recruiter decision" : "Follows AI recommendation"}</span>
+    ${!closed && guidance && applicant.decision_reviewed_at ? '<button type="button" class="btn btn-sm" data-follow-ai>Follow AI recommendation</button>' : ""}
   </div>`;
 }
 function wireScreeningDecisions(scope, onSave) {
@@ -35,20 +39,28 @@ function wireScreeningDecisions(scope, onSave) {
     const select = $("select", panel);
     if (select.disabled) return;
     let previous = select.value;
-    select.onchange = async () => {
-      if (!STATUSES.includes(select.value)) return;
+    const follow = $("[data-follow-ai]", panel);
+    const save = async (body) => {
       select.disabled = true;
+      if (follow) follow.disabled = true;
       const id = panel.dataset.decisionFor;
       try {
-        const saved = await api(`/applicants/${id}`, { method: "PATCH", body: { status: select.value } });
+        const saved = await api(`/applicants/${id}`, { method: "PATCH", body });
         previous = saved.status;
         toast("Screening decision updated.", "success");
         onSave(id, saved);
       } catch (error) {
         select.value = previous;
         toast(error.message, "error");
-      } finally { select.disabled = false; }
+      } finally {
+        select.disabled = false;
+        if (follow) follow.disabled = false;
+      }
     };
+    select.onchange = () => {
+      if (STATUSES.includes(select.value)) void save({status: select.value});
+    };
+    if (follow) follow.onclick = () => save({follow_ai: true});
   });
 }
 function scoreBreakdown(result) {
@@ -301,7 +313,7 @@ async function viewJobs(view) {
         <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><h3>${esc(j.title)}</h3>${statusBadge(j.status)}</div>
         <div class="job-meta">${[j.department, j.location, j.employment_type].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}</div>
         <div>${(j.required_skills || []).slice(0, 6).map((s) => `<span class="pill">${esc(s)}</span>`).join("")}${(j.required_skills || []).length > 6 ? `<span class="pill">+${j.required_skills.length - 6}</span>` : ""}</div>
-        <div class="job-meta"><span>${esc(j.min_education)}+</span><span>${Number(j.min_experience_years)} yr exp.</span></div>
+        <div class="job-meta"><span>${esc(j.min_education)}+</span><span>${Number(j.min_experience_years)} yr exp.</span>${j.status === "closed" ? `<span>${esc(closeDate(j))}</span>` : ""}</div>
         <div class="job-foot"><span class="muted"><b style="color:var(--ink)">${j.applicant_count}</b> applicants &middot; avg <b style="color:var(--ink)">${num(j.avg_score)}</b></span>
           <span class="actions"><button class="btn btn-sm" data-edit="${j.id}" ${j.status === "closed" ? "disabled" : ""}>Edit</button><a class="btn btn-sm btn-primary" href="#/jobs/${j.id}">Screen</a></span></div>
       </div>`).join("")}</div>`
@@ -492,7 +504,8 @@ async function viewJobDetail(view, id) {
     <div class="page-head job-screening-head"><div><h2>${esc(job.title)}</h2>
       <p>${[job.department, job.location, job.employment_type].filter(Boolean).map(esc).join(" &middot; ")}</p>
       <div class="job-screening-state"><span class="badge b-${closed ? "closed" : "open"}">Screening ${closed ? "Closed" : "Open"}</span>
-      <span class="sub">Created ${job.created_at ? esc(new Date(job.created_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})) : "—"}</span></div></div>
+      <span class="sub">Created ${job.created_at ? esc(new Date(job.created_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})) : "—"}</span>
+      ${closed ? `<span class="sub">${esc(closeDate(job))}</span>` : ""}</div></div>
       <div class="job-screening-controls"><div class="actions"><button class="btn" id="edit-job" ${closed ? "disabled" : ""}>Edit requirements</button>
         <button class="btn" id="rescreen-all" ${closed ? "disabled" : ""}>Recalculate scores</button>
         <a class="btn" href="#/reports/${job.id}">View report</a><button class="btn" id="csv-btn">Export CSV</button>
@@ -832,7 +845,7 @@ async function viewReports(view, jobId) {
   const recs = [["Strong Match", "b-strong"], ["Good Match", "b-good"], ["Possible Match", "b-possible"], ["Weak Match", "b-weak"]];
   $("#report-body", view).innerHTML = `
     <div class="stack">
-      <div class="card"><div class="card-head"><h3>${esc(job.title)} - screening summary</h3>
+      <div class="card"><div class="card-head"><div><h3>${esc(job.title)} - screening summary</h3>${job.status === "closed" ? `<p class="sub">${esc(closeDate(job))}</p>` : ""}</div>
         <div class="actions no-print"><button class="btn btn-sm" id="r-print">Print / Save PDF</button><button class="btn btn-sm btn-primary" id="r-csv">Export CSV</button></div></div>
         <div class="stats" style="margin-bottom:18px">
           <div class="stat"><div class="label">Applicants</div><div class="value">${s.total}</div></div>

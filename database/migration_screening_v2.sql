@@ -64,4 +64,28 @@ CREATE TABLE IF NOT EXISTS applicant_resume_files (
 -- V5 uses Hybrid ranking for every job. Refresh legacy scores after updating.
 UPDATE jobs SET model_weight = 50 WHERE model_weight IS DISTINCT FROM 50;
 
+-- Keep the real close time. Jobs closed before V6 retain an unknown date.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS screening_closed_at TIMESTAMPTZ;
+
+CREATE OR REPLACE FUNCTION hirepoint_record_screening_closure()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status <> 'closed' THEN
+        NEW.screening_closed_at := NULL;
+    ELSIF TG_OP = 'INSERT' THEN
+        NEW.screening_closed_at := CURRENT_TIMESTAMP;
+    ELSIF OLD.status IS DISTINCT FROM NEW.status THEN
+        NEW.screening_closed_at := CURRENT_TIMESTAMP;
+    ELSE
+        NEW.screening_closed_at := OLD.screening_closed_at;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS hirepoint_screening_closure ON jobs;
+CREATE TRIGGER hirepoint_screening_closure
+BEFORE INSERT OR UPDATE OF status ON jobs
+FOR EACH ROW EXECUTE FUNCTION hirepoint_record_screening_closure();
+
 COMMIT;

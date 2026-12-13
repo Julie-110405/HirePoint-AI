@@ -63,13 +63,14 @@ def main():
     typo = {"skills": [], "resume_text": "Skills: Pyhton"}
     suggestion = score_applicant(english, typo)
     assert suggestion["skills_score"] == 0
-    assert suggestion["interview_guidance"]["label"] == "Needs review"
+    assert suggestion["interview_guidance"]["label"] == "Needs Further Review"
     assert suggestion["interview_guidance"]["typo_suggestions"][0]["typed"] == "Pyhton"
     corrected = score_applicant(english, {**typo, "skills": ["Python"], "review": {"skills": True}})
     assert corrected["skills_score"] == 100
-    assert corrected["interview_guidance"]["label"] == "Consider for interview"
+    assert corrected["interview_guidance"]["label"] == "Consider for Interview"
     partial = score_applicant(english, {**typo, "skills": ["Python"], "resume_partial": True})
-    assert partial["interview_guidance"]["label"] == "Needs review"
+    assert partial["interview_guidance"]["label"] == "Consider for Interview"
+    assert "partially read" in partial["interview_guidance"]["reason"]
     assert job_suggestions(["Pyhton", "C", "C++", "C#", "Java", "JavaScript", "SQL", "MySQL"]) == [
         {"typed": "Pyhton", "suggested": "python"}]
     for group in [("C", "C++", "C#"), ("Java", "JavaScript"), ("SQL", "MySQL")]:
@@ -79,23 +80,26 @@ def main():
     assert score_skills(["Python"], [], "Skills: Python.")[0] == score_skills(
         ["Python"], [], "Skills: Python, Python, Python.")[0]
     for score, missing, label, decision in [
-        (95, [], "Consider for Interview", "shortlisted"),
-        (70, ["SQL"], "Needs Further Review", "new"),
-        (40, ["SQL"], "Not Recommended", "rejected"),
+        (80, ["SQL"], "Consider for Interview", "shortlisted"),
+        (79.99, ["SQL"], "Needs Further Review", "new"),
+        (65, ["SQL"], "Needs Further Review", "new"),
+        (50, ["SQL"], "Needs Further Review", "new"),
+        (49.99, [], "Not Recommended", "rejected"),
+        (0, [], "Not Recommended", "rejected"),
     ]:
         result = {"total_score": score, "education_score": 100, "experience_score": 100,
                   "matched_skills": ["Python"], "missing_skills": missing}
-        candidate = {"full_name": "Demo Applicant", "status": "new"}
+        candidate = {"full_name": "Demo Applicant", "status": "new", "resume_partial": True}
         displayed = present_recommendation(result, {"title": "IT Support Technician"}, candidate)
         assert displayed["label"] == label
         assert decision_status(candidate, displayed) == decision
         assert decision_status({**candidate, "decision_reviewed_at": "set"}, displayed) == "new"
         assert "IT Support Technician" in displayed["reason"] and "Demo Applicant" in displayed["reason"]
-    strong_result = {"total_score": 95, "education_score": 100, "experience_score": 100}
-    portfolio_job = {"title": "Video Editor", "portfolio_mode": "required"}
-    for link, expected in [("https://example.com", "new"), ("https://example.com/portfolio", "shortlisted")]:
-        displayed = present_recommendation(strong_result, portfolio_job, {"resume_links": [link]})
-        assert displayed["suggested_status"] == expected
+    strong_result = {"total_score": 95, "education_score": 100, "experience_score": 100,
+                     "qualification_checks": [{"label": "Portfolio", "required": True, "state": "Needs review"}]}
+    displayed = present_recommendation(strong_result, {"title": "Video Editor"}, {})
+    assert displayed["suggested_status"] == "shortlisted"
+    assert "Required evidence still to verify: Portfolio" in displayed["reason"]
     print("Screening regression tests passed.")
 
 

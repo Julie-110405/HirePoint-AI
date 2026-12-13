@@ -35,7 +35,7 @@ import scoring
 from skill_typos import job_suggestions
 from resume_parser import read_resume
 from qualifications import safe_url
-from recommendations import decision_status, present_recommendation
+from recommendations import decision_status, present_recommendation, recommendation_for
 from interviewer_email import build_handoff, PDF_LIMIT
 
 logging.basicConfig(level=logging.INFO)
@@ -536,8 +536,10 @@ def update_screening_status(job_id):
                 pending = sum(row["status"] == "new" for row in ranked(job))
                 if pending and payload.get("confirm_pending") is not True:
                     return jsonify(error="Confirm closing with applicants still pending review.", pending=pending), 409
-            db.query("UPDATE jobs SET status=%s WHERE id=%s", (status, job_id))
-    return jsonify(status=status)
+            job = db.query("UPDATE jobs SET status=%s WHERE id=%s RETURNING status, screening_closed_at",
+                           (status, job_id), one=True)
+    return jsonify(status=job["status"], screening_closed_at=job["screening_closed_at"])
+
 
 
 @app.delete("/api/jobs/<int:job_id>")
@@ -617,6 +619,8 @@ def ranked(job):
     rows = db.query(RANKED_SQL, (job["id"],))
     for i, r in enumerate(rows, 1):
         r["rank"] = i if r["total_score"] is not None else None
+        if r["total_score"] is not None:
+            r["recommendation"] = recommendation_for(r["total_score"])
         r["interview_guidance"] = present_recommendation(r, job, r)
         r["status"] = decision_status(r, r["interview_guidance"])
         for key in ("portfolio_url", "resume_links", "education", "experience", "review", "qualification_checks"):
@@ -650,6 +654,7 @@ def applicant_detail(applicant_id):
     job = own_job(a["job_id"])
     guidance = present_recommendation(result, job, a)
     if result:
+        result["recommendation"] = recommendation_for(result["total_score"])
         result["interview_guidance"] = guidance
     a["status"] = decision_status(a, guidance)
     return jsonify(applicant=a, result=result, anomalies=flags, job=job)
@@ -693,8 +698,10 @@ def applicant_resume(applicant_id):
 @app.patch("/api/applicants/<int:applicant_id>")
 @login_required
 def update_applicant_status(applicant_id):
-    status = (request.get_json(silent=True) or {}).get("status")
-    if not isinstance(status, str) or status not in APPLICANT_STATUSES:
+    payload = request.get_json(silent=True) or {}
+    follow_ai = payload.get("follow_ai") is True
+    status = payload.get("status")
+    if not follow_ai and (not isinstance(status, str) or status not in APPLICANT_STATUSES):
         return err("Invalid status.")
     with db.transaction():
         applicant, job = lock_applicant_job(applicant_id)
@@ -702,6 +709,14 @@ def update_applicant_status(applicant_id):
             return err("Applicant not found.", 404)
         if job["status"] != "open":
             return err("Reopen screening to change decisions.", 409)
+        if follow_ai:
+            score = db.query("SELECT total_score FROM screening_results WHERE applicant_id=%s AND baseline_score IS NOT NULL",
+                             (applicant_id,), one=True)
+            if not score:
+                return err("Recalculate the score before following the AI recommendation.", 409)
+            guidance = present_recommendation(score, job, applicant)
+            db.query("UPDATE applicants SET status='new', decision_reviewed_at=NULL WHERE id=%s", (applicant_id,))
+            return jsonify(ok=True, status=guidance["suggested_status"], decision_reviewed_at=None)
         result = db.query(
             "UPDATE applicants SET status=%s, decision_reviewed_at=NOW() WHERE id=%s RETURNING decision_reviewed_at",
             (status, applicant_id), one=True)
@@ -863,9 +878,34 @@ def job_report(job_id):
     return jsonify(job=job, summary=summary, applicants=rows)
 
 
-def _csv_cell(v):
-    s = "" if v is None else str(v)
-    return "'" + s if s[:1] in ("=", "+", "-", "@") else s  # block spreadsheet formula injection
+def csv_cell(value):
+    text = "" if value is None else str(value)
+    return "'" + text if text.lstrip()[:1] in ("=", "+", "-", "@") else text
+
+
+def report_csv(rows):
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Rank", "Name", "Email", "Phone", "Total Score", "Skills Score", "Education Score",
+                "Experience Score", "Years Experience", "Match Band", "AI Recommendation",
+                "Suggestion Reason", "Screening Decision", "Historical Status", "Matched Skills",
+                "Missing Skills", "Flags", "AI Summary", "Required Review Pending", "Resume Partially Read"])
+    for r in rows:
+        w.writerow([csv_cell(x) for x in [
+            r["rank"], r["full_name"], r["email"], r["phone"], r["total_score"], r["skills_score"],
+            r["education_score"], r["experience_score"], r["total_experience_years"], r["recommendation"],
+            (r["interview_guidance"] or {}).get("label"),
+            (r["interview_guidance"] or {}).get("reason"),
+            APPLICANT_STATUSES.get(r["status"], LEGACY_STATUS_LABELS.get(r["status"], r["status"])),
+            LEGACY_STATUS_LABELS.get(r["legacy_screening_status"]), "; ".join(r["matched_skills"] or []),
+            "; ".join(r["missing_skills"] or []),
+            r["anomaly_count"], r["ai_summary"], r["review_pending"], r["resume_partial"]]])
+    return out.getvalue().encode("utf-8-sig")
+
+
+def report_filename(job):
+    title = re.sub(r"[^A-Za-z0-9_-]+", "_", job["title"]) or "report"
+    return f"screening_{title}.csv"
 
 
 @app.get("/api/reports/job/<int:job_id>/csv")
@@ -876,25 +916,8 @@ def job_report_csv(job_id):
         return err("Job not found.", 404)
     if not current_plan()["csv_export"]:
         return upgrade_err("CSV export is available on the Pro and Business plans.")
-    out = io.StringIO()
-    w = csv.writer(out)
-    w.writerow(["Rank", "Name", "Email", "Phone", "Total Score", "Skills Score", "Education Score",
-                "Experience Score", "Years Experience", "Match Band", "AI Recommendation",
-                "Suggestion Reason", "Screening Decision", "Historical Status", "Matched Skills",
-                "Missing Skills", "Flags", "AI Summary", "Required Review Pending", "Resume Partially Read"])
-    for r in ranked(job):
-        w.writerow([_csv_cell(x) for x in [
-            r["rank"], r["full_name"], r["email"], r["phone"], r["total_score"], r["skills_score"],
-            r["education_score"], r["experience_score"], r["total_experience_years"], r["recommendation"],
-            (r["interview_guidance"] or {}).get("label"),
-            (r["interview_guidance"] or {}).get("reason"),
-            APPLICANT_STATUSES.get(r["status"], LEGACY_STATUS_LABELS.get(r["status"], r["status"])),
-            LEGACY_STATUS_LABELS.get(r["legacy_screening_status"]), "; ".join(r["matched_skills"] or []),
-            "; ".join(r["missing_skills"] or []),
-            r["anomaly_count"], r["ai_summary"], r["review_pending"], r["resume_partial"]]])
-    fname = re.sub(r"[^A-Za-z0-9_-]+", "_", job["title"]) or "report"
-    return Response(out.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": f'attachment; filename="screening_{fname}.csv"'})
+    return Response(report_csv(ranked(job)), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{report_filename(job)}"'})
 
 
 @app.get("/api/jobs/<int:job_id>/interview-email")
@@ -907,7 +930,8 @@ def interview_email(job_id):
         return err("End job screening before preparing the interviewer handoff.", 409)
     if not current_plan()["csv_export"]:
         return upgrade_err("Interview handoff with CSV is available on Pro and Business plans.")
-    applicants = [row for row in ranked(job) if row["status"] == "shortlisted"]
+    report_rows = ranked(job)
+    applicants = [row for row in report_rows if row["status"] == "shortlisted"]
     if not applicants:
         return err("There are no shortlisted applicants for this job.")
     requested = request.args.get("format")
@@ -918,7 +942,7 @@ def interview_email(job_id):
         return err("Attach the original PDF for: " + ", ".join(missing) + ".")
     title = " ".join(job["title"].split())
     if not requested:
-        return jsonify(count=len(applicants), subject="Interview shortlist - " + title,
+        return jsonify(count=len(applicants), report_count=len(report_rows), subject="Interview shortlist - " + title,
                        gmail_client_id=os.getenv("GMAIL_OAUTH_CLIENT_ID", ""))
     if requested == "draft" and not os.getenv("GMAIL_OAUTH_CLIENT_ID"):
         return err("Google OAuth is not configured for this HirePoint deployment.")
@@ -934,7 +958,10 @@ def interview_email(job_id):
     pdfs = {row["applicant_id"]: bytes(row["pdf"]) for row in rows}
     if set(pdfs) != set(ids):
         return err("A shortlisted file changed. Refresh the job and try again.")
-    result = build_handoff(job, applicants, pdfs, requested)
+    csv_file = report_csv(report_rows)
+    if requested == "draft" and len(csv_file) + sum(len(pdf) for pdf in pdfs.values()) > PDF_LIMIT:
+        return err("The CSV and shortlisted PDFs exceed the 18 MiB Gmail handoff limit.")
+    result = build_handoff(job, pdfs, applicants, report_filename(job), csv_file, requested)
     if requested == "draft":
         response = jsonify(raw=result)
     else:
@@ -987,7 +1014,7 @@ def change_subscription():
 def health():
     try:
         db.query("SELECT baseline_score, interview_guidance FROM screening_results LIMIT 0")
-        db.query("SELECT model_weight FROM jobs LIMIT 0")
+        db.query("SELECT model_weight, screening_closed_at FROM jobs LIMIT 0")
         db.query("SELECT resume_partial, legacy_screening_status, decision_reviewed_at FROM applicants LIMIT 0")
         db.query("SELECT applicant_id FROM screening_usage LIMIT 0")
         db.query("SELECT applicant_id FROM applicant_resume_files LIMIT 0")
@@ -1003,7 +1030,7 @@ def health():
         model_ok = False
     ready = db_ok and model_ok
     return jsonify(status="ok" if ready else "error", database=db_ok, model_ready=model_ok,
-                   model=ai_service.MODEL, screening_release=5), 200 if ready else 503
+                   model=ai_service.MODEL, screening_release=6), 200 if ready else 503
 
 
 # Serve the frontend too when running locally (so one command starts everything).

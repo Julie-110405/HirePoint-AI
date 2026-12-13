@@ -38,6 +38,8 @@ def run():
                     old_user = cursor.fetchone()[0]
                     cursor.execute("INSERT INTO jobs(user_id,title) VALUES (%s,'Legacy job') RETURNING id", (old_user,))
                     old_job = cursor.fetchone()[0]
+                    cursor.execute("INSERT INTO jobs(user_id,title,status) VALUES (%s,'Old closed job','closed') RETURNING id", (old_user,))
+                    legacy_closed_job = cursor.fetchone()[0]
                     cursor.execute("INSERT INTO applicants(job_id,full_name,status) VALUES (%s,'Legacy Applicant','hired') RETURNING id", (old_job,))
                     old_applicant = cursor.fetchone()[0]
                     cursor.execute("INSERT INTO screening_results(applicant_id,job_id,total_score) VALUES (%s,%s,88)", (old_applicant, old_job))
@@ -65,6 +67,7 @@ def run():
             headers = register("recruiter")
             other = register("separate")
             old_headers = {"Authorization": "Bearer " + server.make_token(old_user)}
+            assert call("GET", f"/jobs/{legacy_closed_job}", auth=old_headers).json["job"]["screening_closed_at"] is None
             assert call("GET", f"/jobs/{old_job}/applicants", auth=old_headers).json["applicants"][0]["rank"] is None
             call("POST", f"/jobs/{old_job}/rescreen", auth=old_headers)
             assert call("GET", f"/jobs/{old_job}/applicants", auth=old_headers).json["applicants"][0]["rank"] == 1
@@ -157,6 +160,9 @@ def run():
             after_decision = call("GET", f"/applicants/{video_aid}", auth=headers).json["applicant"]
             assert after_decision["status"] == "new" and after_decision["decision_reviewed_at"]
 
+            reset = call("PATCH", f"/applicants/{video_aid}", auth=headers, json={"follow_ai": True}).json
+            assert reset["status"] == "shortlisted" and reset["decision_reviewed_at"] is None
+            assert call("GET", f"/applicants/{video_aid}", auth=headers).json["applicant"]["status"] == "shortlisted"
             call("PUT", f"/applicants/{video_aid}/review", 400, headers, json={"portfolio_url": "javascript:example"})
             call("PUT", f"/applicants/{video_aid}/review", auth=headers,
                  json={"portfolio_url": url, "portfolio_reviewed": True, "skills": [], "confirm_skills": True})
@@ -168,9 +174,16 @@ def run():
             handoff = f"/jobs/{video_id}/interview-email"
             call("GET", handoff, 409, headers)
             call("PATCH", screening, 404, other, json={"status": "closed"})
-            assert call("PATCH", screening, 409, headers, json={"status": "closed"}).json["pending"] == 2
+            server.db.query("UPDATE screening_results SET total_score=60 WHERE applicant_id=%s", (partial["id"],))
+            possible = call("GET", f"/applicants/{partial['id']}", auth=headers).json
+            assert possible["result"]["recommendation"] == "Possible Match" and possible["applicant"]["status"] == "new"
+            weak = call("GET", f"/applicants/{video_aid}", auth=headers).json
+            assert weak["result"]["recommendation"] == "Weak Match" and weak["applicant"]["status"] == "rejected"
+            assert call("PATCH", screening, 409, headers, json={"status": "closed"}).json["pending"] == 1
             call("PATCH", f"/applicants/{video_aid}", auth=headers, json={"status": "shortlisted"})
-            call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True})
+            closed_at = call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True}).json["screening_closed_at"]
+            assert closed_at and call("PATCH", screening, auth=headers, json={"status": "closed"}).json["screening_closed_at"] == closed_at
+            assert call("GET", f"/jobs/{video_id}", auth=headers).json["job"]["screening_closed_at"] == closed_at
             call("GET", handoff, 402, headers)
             call("GET", handoff, 404, other)
             call("POST", f"/jobs/{video_id}/upload", 400, headers)
@@ -180,25 +193,30 @@ def run():
             with patch.object(server, "current_plan", return_value={"csv_export": True}), patch.dict(
                 os.environ, {"GMAIL_OAUTH_CLIENT_ID": "fixture.apps.googleusercontent.com"}
             ):
-                assert call("GET", handoff, auth=headers).json["count"] == 1
+                metadata = call("GET", handoff, auth=headers).json
+                assert metadata["count"] == 1 and metadata["report_count"] == 2
+                report = call("GET", f"/reports/job/{video_id}/csv", auth=headers).data
                 for _ in range(2):
                     data = call("GET", handoff + "?format=draft", auth=headers).json
                     message = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(data["raw"]))
                     assert not message["To"]
                     attachments = list(message.iter_attachments())
                     assert len(attachments) == 2 and attachments[1].get_payload(decode=True) == original_pdf
+                    assert attachments[0].get_filename() == "screening_Video_Editor.csv"
+                    assert attachments[0].get_payload(decode=True) == report
+                    assert b"Pending Review" in report and b"Shortlisted for Interview" in report
                 package = call("GET", handoff + "?format=zip", auth=headers)
                 assert "no-store" in package.headers["Cache-Control"]
                 with ZipFile(io.BytesIO(package.data)) as archive:
                     csv, pdf = archive.namelist()
                     assert archive.read(pdf) == original_pdf and b"Shortlisted" in archive.read(csv)
-            call("PATCH", screening, auth=headers, json={"status": "open"})
+            assert call("PATCH", screening, auth=headers, json={"status": "open"}).json["screening_closed_at"] is None
             call("GET", handoff, 409, headers)
             usage_before = call("GET", "/subscription", auth=headers).json["usage"]["resumes_this_month"]
             call("DELETE", f"/applicants/{video_aid}", auth=headers)
             assert not server.db.query("SELECT 1 FROM applicant_resume_files WHERE applicant_id=%s", (video_aid,))
             assert call("GET", "/subscription", auth=headers).json["usage"]["resumes_this_month"] == usage_before
-            call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True})
+            assert call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True}).json["screening_closed_at"] > closed_at
             call("POST", "/jobs", 201, headers, json=video)
             call("PATCH", screening, 402, headers, json={"status": "open"})
             call("POST", "/subscription", auth=headers, json={"plan": "pro"})

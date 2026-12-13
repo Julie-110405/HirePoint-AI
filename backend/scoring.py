@@ -7,6 +7,7 @@ import re
 from datetime import date
 from ml_service import predict, similarity
 from qualifications import degree_level, degree_matches, evidence_for, review_checks
+from recommendations import interview_guidance, recommendation_for
 
 ALIASES = {
     "js": "javascript", "es6": "javascript", "ecmascript": "javascript",
@@ -182,19 +183,6 @@ def score_experience(min_years, years):
 
 
 # ------------------------------------------------------------------ total
-INTERVIEW_SCORE = 80
-
-
-def recommendation_for(total):
-    if total >= 80:
-        return "Strong Match"
-    if total >= 65:
-        return "Good Match"
-    if total >= 50:
-        return "Possible Match"
-    return "Weak Match"
-
-
 def score_applicant(job, applicant, *, include_model=True):
     """Evaluate evidence; pending manual checks remain separate from the score."""
     from skill_typos import resume_suggestions
@@ -269,23 +257,13 @@ def score_applicant(job, applicant, *, include_model=True):
         reasons.append("The required education could not be confirmed from the PDF.")
     if float(job.get("min_experience_years") or 0) > 0 and not years and review.get("total_years") is None:
         reasons.append("The experience required for this job needs confirmation.")
-    if reasons:
-        interview = {"label": "Needs review", "reason": " ".join(reasons)}
-    elif total >= INTERVIEW_SCORE and not missing and e >= 100 and x >= 100:
-        method = "Hybrid" if model_weight else "Recruiter-weighted"
-        interview = {"label": "Consider for interview",
-                     "reason": f"{method} score {total:g}/100 meets the {INTERVIEW_SCORE} threshold and all configured requirements are evidenced."}
-    else:
-        unmet = (["skills: " + ", ".join(missing)] if missing else [])
-        if e < 100:
-            unmet.append("education")
-        if x < 100:
-            unmet.append("experience")
-        reason = "Requirements below target: " + "; ".join(unmet) + "." if unmet else f"Score {total:g}/100 is below the {INTERVIEW_SCORE} interview threshold."
-        interview = {"label": "Low match", "reason": reason}
+    interview = interview_guidance({
+        "total_score": total, "education_score": e, "experience_score": x,
+        "qualification_checks": checks, "interview_guidance": {"typo_suggestions": suggestions},
+    }, applicant)
     return {
         "features": [s, e, x, sim, field_score, relevant_score],
-        "interview_guidance": {**interview, "typo_suggestions": suggestions},
+        "interview_guidance": interview,
         "skills_score": s, "education_score": e, "experience_score": x, "experience_years": years,
         "total_score": total, "ml_score": ml, "baseline_score": baseline, "matched_skills": matched,
         "missing_skills": missing, "recommendation": recommendation_for(total),
