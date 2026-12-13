@@ -1,13 +1,20 @@
-industry,title,skills,education,years,reference
-IT,Web Developer,html|css|javascript|sql|git,Bachelor,1,https://psa.gov.ph/classification/psoc
-BPO,Customer Service Representative,customer service|communication|crm|computer literacy|complaint handling,High School,0,https://www.tesda.gov.ph/
-Hospitality,Hotel Receptionist,guest relations|reservation management|customer service|front office|communication,High School,1,https://www.tesda.gov.ph/
-Finance,Bookkeeper,bookkeeping|accounting|excel|journal entries|financial reporting,Associate,1,https://www.tesda.gov.ph/
-Retail,Sales Associate,sales|customer service|pos operation|inventory management|cash handling,High School,0,https://psa.gov.ph/classification/psoc
-Food,Cook,food preparation|food safety|sanitation|menu planning|kitchen operations,High School,1,https://www.tesda.gov.ph/
-Construction,Electrician,electrical installation|wiring|troubleshooting|electrical safety|testing,Associate,1,https://www.tesda.gov.ph/
-Logistics,Warehouse Clerk,inventory management|stock control|warehouse operations|data entry|logistics,High School,1,https://psa.gov.ph/classification/psoc
-Administration,Office Assistant,word|excel|data entry|documentation|communication,High School,0,https://psa.gov.ph/classification/psoc
-Manufacturing,Machine Operator,machine operation|quality control|equipment maintenance|workplace safety|production,High School,1,https://psa.gov.ph/classification/psoc
-Marketing,Marketing Assistant,marketing|seo|content planning|data analysis|communication,Bachelor,0,https://psa.gov.ph/classification/psoc
-HR,HR Assistant,recruitment|payroll|documentation|labor relations|excel,Bachelor,0,https://psa.gov.ph/classification/psoc
+industry,title,skills,education,years,reference,accepted_field,relevant_role
+IT,Web Developer,html|css|javascript|sql|git,Bachelor,1,https://psa.gov.ph/classification/psoc,,
+BPO,Customer Service Representative,customer service|communication|crm|computer literacy|complaint handling,High School,0,https://www.tesda.gov.ph/,,
+Hospitality,Hotel Receptionist,guest relations|reservation management|customer service|front office|communication,High School,1,https://www.tesda.gov.ph/,,
+Finance,Bookkeeper,bookkeeping|accounting|excel|journal entries|financial reporting,Associate,1,https://www.tesda.gov.ph/,,
+Retail,Sales Associate,sales|customer service|pos operation|inventory management|cash handling,High School,0,https://psa.gov.ph/classification/psoc,,
+Food,Cook,food preparation|food safety|sanitation|menu planning|kitchen operations,High School,1,https://www.tesda.gov.ph/,,
+Construction,Electrician,electrical installation|wiring|troubleshooting|electrical safety|testing,Associate,1,https://www.tesda.gov.ph/,,
+Logistics,Warehouse Clerk,inventory management|stock control|warehouse operations|data entry|logistics,High School,1,https://psa.gov.ph/classification/psoc,,
+Administration,Office Assistant,word|excel|data entry|documentation|communication,High School,0,https://psa.gov.ph/classification/psoc,,
+Manufacturing,Machine Operator,machine operation|quality control|equipment maintenance|workplace safety|production,High School,1,https://psa.gov.ph/classification/psoc,,
+Marketing,Marketing Assistant,marketing|seo|content planning|data analysis|communication,Bachelor,0,https://psa.gov.ph/classification/psoc,,
+HR,HR Assistant,recruitment|payroll|documentation|labor relations|excel,Bachelor,0,https://psa.gov.ph/classification/psoc,,
+Healthcare,Registered Nurse,patient assessment|care planning|clinical documentation|patient education|patient monitoring,Bachelor,2,https://www.onetonline.org/link/summary/29-1141.00,Nursing,registered nurse
+Medicine,Doctor,patient assessment|clinical documentation|diagnosis|patient counseling|care planning,Doctorate,2,https://www.onetonline.org/link/summary/29-1215.00,Medicine,physician
+Legal,Lawyer,legal research|legal writing|case analysis|contract review|client counseling,Bachelor,2,https://www.onetonline.org/link/summary/23-1011.00,Law,lawyer
+Accounting,Accounting Assistant,excel|invoice reconciliation|accounts payable|ledger entries|financial reporting,Bachelor,1,https://www.onetonline.org/link/summary/43-3031.00,Accounting,accounting assistant
+Media,Video Editor,video editing|color grading|audio mixing|motion graphics|premiere pro,Any,1,https://www.onetonline.org/link/summary/27-4032.00,,video editor
+Tutoring,English Tutor,english grammar|reading comprehension|lesson planning|student feedback|tutoring,Any,1,https://www.onetonline.org/link/summary/25-3041.00,,english tutor
+Language Education,Filipino Tutor,filipino grammar|reading comprehension|lesson planning|student feedback|tutoring,Any,1,https://www.onetonline.org/link/summary/25-3041.00,,filipino tutor

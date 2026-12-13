@@ -1,47 +1,170 @@
 {
-  "warning": "Synthetic rubric replication only; not real recruitment validity",
-  "held_out_industries": [
-    "Administration",
-    "Manufacturing",
-    "Marketing"
+  "model": "random-forest-external-pilot-v3",
+  "warning": "External source examples are third-party synthetic. Published positives and constructed disjoint controls do not validate real hiring outcomes.",
+  "training_rows": 7460,
+  "test_rows": 2356,
+  "synthetic_training_rows": 3500,
+  "synthetic_test_rows": 1250,
+  "external_training_rows": 3960,
+  "external_test_rows": 1106,
+  "external_job_counts": {
+    "train": 330,
+    "test": 100
+  },
+  "external_test_role_groups": [
+    "account executive",
+    "bi analyst",
+    "customer success associate",
+    "customer support specialist",
+    "project manager",
+    "sales representative"
   ],
-  "metrics": {
-    "25": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 294.0
+  "external_train_by_label_origin": {
+    "published_relevant": 1980,
+    "sampled_disjoint_control": 1980
+  },
+  "external_test_by_label_origin": {
+    "published_relevant": 553,
+    "sampled_disjoint_control": 553
+  },
+  "external_source": "michaelozon/candidate-matching-synthetic",
+  "external_revision": "178ab864dcad9910c5670d43e4bdbbb901a11f18",
+  "synthetic_held_out_industries": [
+    "Accounting",
+    "Administration",
+    "Food",
+    "Hospitality",
+    "Legal"
+  ],
+  "synthetic_test_mae": {
+    "weighted_baseline": 10.9746,
+    "synthetic_only": 0.8067,
+    "mixed_model": 1.07
+  },
+  "external_holdout": {
+    "weighted_baseline": {
+      "mean_absolute_error": 18.0808,
+      "match_vs_control": {
+        "25": {
+          "precision": 1.0,
+          "recall": 0.9945750452079566,
+          "f1-score": 0.9972801450589301,
+          "support": 553.0
+        },
+        "100": {
+          "precision": 0.9946043165467626,
+          "recall": 1.0,
+          "f1-score": 0.9972948602344455,
+          "support": 553.0
+        },
+        "accuracy": 0.9972875226039783,
+        "macro avg": {
+          "precision": 0.9973021582733813,
+          "recall": 0.9972875226039783,
+          "f1-score": 0.9972875026466879,
+          "support": 1106.0
+        },
+        "weighted avg": {
+          "precision": 0.9973021582733814,
+          "recall": 0.9972875226039783,
+          "f1-score": 0.9972875026466878,
+          "support": 1106.0
+        }
+      },
+      "mean_precision_at_5": 0.963
     },
-    "50": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 146.0
+    "synthetic_only_model": {
+      "mean_absolute_error": 4.6843,
+      "match_vs_control": {
+        "25": {
+          "precision": 1.0,
+          "recall": 0.9963833634719711,
+          "f1-score": 0.9981884057971014,
+          "support": 553.0
+        },
+        "100": {
+          "precision": 0.9963963963963964,
+          "recall": 1.0,
+          "f1-score": 0.9981949458483754,
+          "support": 553.0
+        },
+        "accuracy": 0.9981916817359855,
+        "macro avg": {
+          "precision": 0.9981981981981982,
+          "recall": 0.9981916817359855,
+          "f1-score": 0.9981916758227385,
+          "support": 1106.0
+        },
+        "weighted avg": {
+          "precision": 0.9981981981981981,
+          "recall": 0.9981916817359855,
+          "f1-score": 0.9981916758227384,
+          "support": 1106.0
+        }
+      },
+      "mean_precision_at_5": 0.963
     },
-    "75": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 144.0
+    "mixed_model": {
+      "mean_absolute_error": 1.0629,
+      "match_vs_control": {
+        "25": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 553.0
+        },
+        "100": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 553.0
+        },
+        "accuracy": 1.0,
+        "macro avg": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 1106.0
+        },
+        "weighted avg": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 1106.0
+        }
+      },
+      "mean_precision_at_5": 0.963
     },
-    "100": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 166.0
-    },
-    "accuracy": 1.0,
-    "macro avg": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 750.0
-    },
-    "weighted avg": {
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
-      "support": 750.0
+    "hybrid_50_50": {
+      "mean_absolute_error": 9.5718,
+      "match_vs_control": {
+        "25": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 553.0
+        },
+        "100": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 553.0
+        },
+        "accuracy": 1.0,
+        "macro avg": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 1106.0
+        },
+        "weighted avg": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1-score": 1.0,
+          "support": 1106.0
+        }
+      },
+      "mean_precision_at_5": 0.963
     }
   }
 }

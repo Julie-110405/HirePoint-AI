@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent / ".env")
 
 import jwt
-from flask import Flask, Response, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS
 from psycopg2.extras import Json
@@ -32,7 +32,11 @@ import anomaly
 import db
 import plans
 import scoring
-from resume_parser import extract_pdf_text
+from skill_typos import job_suggestions
+from resume_parser import read_resume
+from qualifications import safe_url
+from recommendations import decision_status, present_recommendation
+from interviewer_email import build_handoff, PDF_LIMIT
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("hirepoint")
@@ -42,8 +46,9 @@ if not os.getenv("SECRET_KEY"):
     log.warning("SECRET_KEY not set - using a temporary one. Logins reset on every restart.")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-EDUCATION_OPTIONS = ["High School", "Associate", "Bachelor", "Master", "Doctorate"]
-APPLICANT_STATUSES = ["new", "shortlisted", "interview", "hired", "rejected"]
+EDUCATION_OPTIONS = ["Any", "High School", "Associate", "Bachelor", "Master", "Doctorate"]
+APPLICANT_STATUSES = {"new": "Pending Review", "shortlisted": "Shortlisted for Interview", "rejected": "Not Advanced"}
+LEGACY_STATUS_LABELS = {"interview": "Legacy: Interview", "hired": "Legacy: Hired"}
 MAX_FILES_PER_UPLOAD = 20
 
 
@@ -102,8 +107,13 @@ def make_token(user_id):
     return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
 
 
-def own_job(job_id):
-    return db.query("SELECT * FROM jobs WHERE id=%s AND user_id=%s", (job_id, g.user_id), one=True)
+def own_job(job_id, lock=False):
+    sql = "SELECT * FROM jobs WHERE id=%s AND user_id=%s"
+    return db.query(sql + (" FOR UPDATE" if lock else ""), (job_id, g.user_id), one=True)
+
+
+def lock_recruiter():
+    db.query("SELECT id FROM users WHERE id=%s FOR UPDATE", (g.user_id,), one=True)
 
 
 def own_applicant(applicant_id):
@@ -125,9 +135,9 @@ def current_plan(user_id=None):
 
 def usage_for(user_id):
     month = db.query(
-        """SELECT COUNT(*) AS n FROM applicants a JOIN jobs j ON j.id=a.job_id
-           WHERE j.user_id=%s AND a.created_at >= date_trunc('month', NOW())""", (user_id,), one=True)
-    jobs = db.query("SELECT COUNT(*) AS n FROM jobs WHERE user_id=%s", (user_id,), one=True)
+        """SELECT COUNT(*) AS n FROM screening_usage
+           WHERE user_id=%s AND screened_at >= date_trunc('month', NOW())""", (user_id,), one=True)
+    jobs = db.query("SELECT COUNT(*) AS n FROM jobs WHERE user_id=%s AND status='open'", (user_id,), one=True)
     return {"resumes_this_month": int(month["n"]), "jobs": int(jobs["n"])}
 
 
@@ -157,7 +167,7 @@ def clean_str(v, n):
 
 def clean_list(v, n=60, item_len=80):
     out, seen = [], set()
-    for x in (v or []):
+    for x in v if isinstance(v, list) else []:
         s = clean_str(x, item_len)
         if s and s.lower() not in seen:
             seen.add(s.lower())
@@ -201,67 +211,85 @@ def save_result(job, applicant, use_ai=True):
     db.query(
         """INSERT INTO screening_results
              (applicant_id, job_id, skills_score, education_score, experience_score, total_score,
-              matched_skills, missing_skills, strengths, concerns, recommendation, ai_summary)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+              matched_skills, missing_skills, strengths, concerns, recommendation, ai_summary,
+              baseline_score, model_score, evidence, qualification_checks, review_pending, interview_guidance)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (applicant_id) DO UPDATE SET
               job_id=EXCLUDED.job_id, skills_score=EXCLUDED.skills_score,
               education_score=EXCLUDED.education_score, experience_score=EXCLUDED.experience_score,
               total_score=EXCLUDED.total_score, matched_skills=EXCLUDED.matched_skills,
               missing_skills=EXCLUDED.missing_skills, strengths=EXCLUDED.strengths,
               concerns=EXCLUDED.concerns, recommendation=EXCLUDED.recommendation,
-              ai_summary=EXCLUDED.ai_summary, created_at=NOW()""",
+              ai_summary=EXCLUDED.ai_summary, baseline_score=EXCLUDED.baseline_score,
+               model_score=EXCLUDED.model_score, evidence=EXCLUDED.evidence,
+               qualification_checks=EXCLUDED.qualification_checks,
+               review_pending=EXCLUDED.review_pending, interview_guidance=EXCLUDED.interview_guidance, created_at=NOW()""",
         (applicant["id"], job["id"], scores["skills_score"], scores["education_score"],
          scores["experience_score"], scores["total_score"], scores["matched_skills"],
-         scores["missing_skills"], ev["strengths"], ev["concerns"], scores["recommendation"], ev["summary"]))
+         scores["missing_skills"], ev["strengths"], ev["concerns"], scores["recommendation"], ev["summary"],
+          scores["baseline_score"], scores["ml_score"], Json(scores["evidence"]), Json(scores["qualification_checks"]),
+          scores["review_pending"], Json(scores["interview_guidance"])))
     return scores
 
 
-def run_anomaly_checks(job, applicant, stated_years=None, ai_used=True):
+def screen_applicant(job, applicant, insights):
+    scores = save_result(job, applicant, use_ai=insights)
     others = db.query(
         "SELECT id, full_name, email, phone, file_hash FROM applicants WHERE job_id=%s AND id<>%s",
         (job["id"], applicant["id"]))
-    flags = anomaly.detect(applicant, job, others, stated_years)
-    db.query("DELETE FROM anomalies WHERE applicant_id=%s AND type<>'system'", (applicant["id"],))
-    for f in flags:
+    extracted = applicant.get("extracted_evidence") or {}
+    flags = anomaly.detect({**applicant, "matched_skills": scores["matched_skills"]},
+                           job, others, extracted.get("stated_years"))
+    db.query("DELETE FROM anomalies WHERE applicant_id=%s", (applicant["id"],))
+    for flag in flags:
         db.query("INSERT INTO anomalies (applicant_id, type, severity, message) VALUES (%s,%s,%s,%s)",
-                 (applicant["id"], f["type"], f["severity"], f["message"]))
-    if not ai_used:
-        db.query("INSERT INTO anomalies (applicant_id, type, severity, message) VALUES (%s,'system','low',%s)",
-                 (applicant["id"], "AI service was unavailable, so basic keyword extraction was used. Review manually."))
-    return flags
+                 (applicant["id"], flag["type"], flag["severity"], flag["message"]))
+    return scores, flags
 
 
-def process_resume(job, file_storage, deep=True):
+def process_resume(job_id, file_storage):
     data = file_storage.read()
     filename = secure_filename(file_storage.filename or "resume.pdf") or "resume.pdf"
     if not data:
         raise ValueError("File is empty.")
     if len(data) > 10 * 1024 * 1024:
         raise ValueError("File is larger than 10 MB.")
-    text = extract_pdf_text(data)
+    text, links, partial = read_resume(data)
     file_hash = hashlib.sha256(data).hexdigest()
+    raw, _ = ai_service.analyze_resume(text)
+    parsed = sanitize_parsed(raw)
+    computed = scoring.compute_experience_years(parsed["experience"])
+    years = computed if computed is not None else parsed["stated_years"]
+    with db.transaction():
+        lock_recruiter()
+        job = own_job(job_id, lock=True)
+        if not job or job["status"] != "open":
+            raise ValueError("This job is unavailable or closed.")
+        plan = current_plan()
+        limit = plan["resumes_per_month"]
+        if limit is not None and usage_for(g.user_id)["resumes_this_month"] >= limit:
+            raise ValueError("Monthly screening limit reached.")
+        existing = db.query("SELECT id FROM applicants WHERE job_id=%s AND file_hash=%s",
+                            (job_id, file_hash), one=True)
+        if existing:
+            raise ValueError("This exact PDF was already uploaded to this job. Open the existing applicant to review it.")
+        row = db.query(
+            """INSERT INTO applicants
+                 (job_id, full_name, email, phone, location, file_name, file_hash, resume_text, skills,
+                  education, experience, total_experience_years, summary, extracted_evidence, resume_links, resume_partial)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (job["id"], parsed["full_name"], parsed["email"], parsed["phone"], parsed["location"], filename,
+             file_hash, text, parsed["skills"], Json(parsed["education"]), Json(parsed["experience"]), years,
+             parsed["summary"], Json({**parsed, "computed_total_years": years}), links, partial), one=True)
+        db.query("INSERT INTO applicant_resume_files (applicant_id, pdf) VALUES (%s,%s)", (row["id"], data))
+        scores, flags = screen_applicant(job, row, plan["ai_insights"])
+        db.query("INSERT INTO screening_usage (applicant_id, user_id) VALUES (%s,%s)", (row["id"], g.user_id))
+    return {"id": row["id"], "name": parsed["full_name"], "total_score": scores["total_score"],
+            "recommendation": scores["recommendation"], "flags": len(flags),
+            "review_pending": scores["review_pending"], "resume_partial": partial,
+            "interview_guidance": present_recommendation(scores, job, row)}
 
-    raw, ai_used = ai_service.analyze_resume(text)
-    p = sanitize_parsed(raw)
-    computed = scoring.compute_experience_years(p["experience"])
-    years = computed if computed is not None else p["stated_years"]
 
-    row = db.query(
-        """INSERT INTO applicants
-             (job_id, full_name, email, phone, location, file_name, file_hash, resume_text, skills,
-              education, experience, total_experience_years, summary)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-        (job["id"], p["full_name"], p["email"], p["phone"], p["location"], filename, file_hash, text,
-         p["skills"], Json(p["education"]), Json(p["experience"]), years, p["summary"]), one=True)
-
-    # All plans use the local model; paid plans include score breakdown.
-    scores = save_result(job, row, use_ai=ai_used and deep)
-    flags = run_anomaly_checks(job, row, p["stated_years"], ai_used)
-    return {"applicant_id": row["id"], "name": row["full_name"], "total_score": scores["total_score"],
-            "recommendation": scores["recommendation"], "flags": len(flags), "ai_used": ai_used}
-
-
-# ===================================================================== auth
 @app.post("/api/auth/register")
 def register():
     d = request.get_json(silent=True) or {}
@@ -311,10 +339,8 @@ def dashboard():
              (SELECT COUNT(*) FROM jobs WHERE user_id=%(u)s AND status='open')        AS open_jobs,
              (SELECT COUNT(*) FROM jobs WHERE user_id=%(u)s)                           AS total_jobs,
              (SELECT COUNT(*) FROM applicants a JOIN jobs j ON j.id=a.job_id WHERE j.user_id=%(u)s) AS total_applicants,
-             (SELECT COUNT(*) FROM applicants a JOIN jobs j ON j.id=a.job_id
-                WHERE j.user_id=%(u)s AND a.status='shortlisted')                      AS shortlisted,
              (SELECT COALESCE(ROUND(AVG(r.total_score),1),0) FROM screening_results r JOIN jobs j ON j.id=r.job_id
-                WHERE j.user_id=%(u)s)                                                  AS avg_score,
+                WHERE j.user_id=%(u)s AND r.baseline_score IS NOT NULL)                 AS avg_score,
              (SELECT COUNT(DISTINCT x.applicant_id) FROM anomalies x JOIN applicants a ON a.id=x.applicant_id
                 JOIN jobs j ON j.id=a.job_id WHERE j.user_id=%(u)s AND x.type<>'system') AS flagged""",
         {"u": uid}, one=True)
@@ -323,24 +349,37 @@ def dashboard():
                        WHEN r.total_score>=65 THEN 'Good (65-79)'
                        WHEN r.total_score>=50 THEN 'Possible (50-64)'
                        ELSE 'Weak (0-49)' END AS bucket, COUNT(*) AS count
-           FROM screening_results r JOIN jobs j ON j.id=r.job_id WHERE j.user_id=%s GROUP BY 1""", (uid,))
-    by_status = db.query(
-        """SELECT a.status, COUNT(*) AS count FROM applicants a JOIN jobs j ON j.id=a.job_id
-           WHERE j.user_id=%s GROUP BY a.status""", (uid,))
+           FROM screening_results r JOIN jobs j ON j.id=r.job_id WHERE j.user_id=%s AND r.baseline_score IS NOT NULL GROUP BY 1""", (uid,))
+    decision_rows = db.query(
+        """SELECT a.status, a.decision_reviewed_at, a.full_name, a.education, a.experience,
+                  a.review, a.resume_partial, a.portfolio_url, a.resume_links,
+                  j.title, j.portfolio_mode, j.credential_name, j.credential_required,
+                  r.total_score, r.education_score, r.experience_score, r.matched_skills,
+                  r.missing_skills, r.interview_guidance, r.qualification_checks
+           FROM applicants a JOIN jobs j ON j.id=a.job_id
+           LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
+           WHERE j.user_id=%s""", (uid,))
+    counts = {}
+    for row in decision_rows:
+        guidance = present_recommendation(row, row, row)
+        status = decision_status(row, guidance)
+        counts[status] = counts.get(status, 0) + 1
+    by_status = [{"status": key, "count": count} for key, count in counts.items()]
+    stats["shortlisted"] = counts.get("shortlisted", 0)
     jobs = db.query(
         """SELECT j.id, j.title, j.status, COUNT(a.id) AS applicants,
                   COALESCE(ROUND(AVG(r.total_score),1),0) AS avg_score,
                   COALESCE(MAX(r.total_score),0) AS top_score
            FROM jobs j LEFT JOIN applicants a ON a.job_id=j.id
-                       LEFT JOIN screening_results r ON r.applicant_id=a.id
+                       LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
            WHERE j.user_id=%s GROUP BY j.id ORDER BY j.created_at DESC LIMIT 8""", (uid,))
     top = db.query(
         """SELECT a.id, a.full_name, j.title AS job_title, r.total_score, r.recommendation
            FROM screening_results r JOIN applicants a ON a.id=r.applicant_id JOIN jobs j ON j.id=r.job_id
-           WHERE j.user_id=%s ORDER BY r.total_score DESC LIMIT 5""", (uid,))
+           WHERE j.user_id=%s AND r.baseline_score IS NOT NULL ORDER BY r.total_score DESC LIMIT 5""", (uid,))
     recent = db.query(
         """SELECT a.id, a.full_name, a.created_at, j.title AS job_title, r.total_score
-           FROM applicants a JOIN jobs j ON j.id=a.job_id LEFT JOIN screening_results r ON r.applicant_id=a.id
+           FROM applicants a JOIN jobs j ON j.id=a.job_id LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
            WHERE j.user_id=%s ORDER BY a.created_at DESC LIMIT 6""", (uid,))
     return jsonify(stats=stats, distribution=distribution, by_status=by_status, jobs=jobs,
                    top_applicants=top, recent=recent)
@@ -369,13 +408,32 @@ def read_job_payload(d):
         return None, "Experience must be between 0 and 50 years."
     if min(ws, we, wx) < 0 or ws + we + wx != 100:
         return None, "Scoring weights must add up to exactly 100."
+    relevant = clean_list(d.get("relevant_terms"), 20, 80)
+    if relevant and not exp:
+        return None, "Set minimum experience above zero when using relevant role terms."
+    accepted = clean_list(d.get("accepted_fields"), 20, 100)
+    portfolio = d.get("portfolio_mode", "off")
+    if portfolio not in ("off", "required", "preferred"):
+        return None, "Invalid portfolio setting."
     status = d.get("status") if d.get("status") in ("open", "closed") else "open"
     return {"title": title, "department": clean_str(d.get("department"), 120),
             "location": clean_str(d.get("location"), 120),
             "employment_type": clean_str(d.get("employment_type"), 40) or "Full-time",
             "description": clean_str(d.get("description"), 5000) if d.get("description") else None,
             "required_skills": skills, "min_education": edu, "min_experience_years": exp,
-            "weight_skills": ws, "weight_education": we, "weight_experience": wx, "status": status}, None
+            "weight_skills": ws, "weight_education": we, "weight_experience": wx, "status": status,
+            "accepted_fields": accepted, "field_required": bool(d.get("field_required", True)),
+            "relevant_terms": relevant, "experience_required": bool(d.get("experience_required", True)),
+            "credential_name": clean_str(d.get("credential_name"), 120),
+            "credential_required": bool(d.get("credential_required", True)),
+            "portfolio_mode": portfolio, "model_weight": 50}, None
+
+
+@app.post("/api/jobs/skill-suggestions")
+@login_required
+def suggest_job_skills():
+    skills = clean_list((request.get_json(silent=True) or {}).get("skills"), 40, 60)
+    return jsonify(suggestions=job_suggestions(skills))
 
 
 @app.get("/api/jobs")
@@ -385,27 +443,36 @@ def list_jobs():
         """SELECT j.*, COUNT(a.id) AS applicant_count,
                   COALESCE(ROUND(AVG(r.total_score),1),0) AS avg_score
            FROM jobs j LEFT JOIN applicants a ON a.job_id=j.id
-                       LEFT JOIN screening_results r ON r.applicant_id=a.id
+                       LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
            WHERE j.user_id=%s GROUP BY j.id ORDER BY j.created_at DESC""", (g.user_id,))
     return jsonify(jobs=rows)
+
+
+JOB_SETTINGS = ("title", "department", "location", "employment_type", "description", "required_skills",
+                "min_education", "min_experience_years", "weight_skills", "weight_education",
+                "weight_experience", "status", "accepted_fields", "field_required", "relevant_terms",
+                "experience_required", "credential_name", "credential_required", "portfolio_mode", "model_weight")
+
+
+def job_limit():
+    limit = current_plan()["max_jobs"]
+    return limit if limit is not None and usage_for(g.user_id)["jobs"] >= limit else None
 
 
 @app.post("/api/jobs")
 @login_required
 def create_job():
-    p, msg = read_job_payload(request.get_json(silent=True) or {})
-    if msg:
-        return err(msg)
-    plan = current_plan()
-    if plan["max_jobs"] is not None and usage_for(g.user_id)["jobs"] >= plan["max_jobs"]:
-        return upgrade_err(f"The {plan['name']} plan allows {plan['max_jobs']} job postings. "
-                           "Upgrade your plan to create more.")
-    job = db.query(
-        """INSERT INTO jobs (user_id,title,department,location,employment_type,description,required_skills,
-                             min_education,min_experience_years,weight_skills,weight_education,weight_experience,status)
-           VALUES (%(u)s,%(title)s,%(department)s,%(location)s,%(employment_type)s,%(description)s,%(required_skills)s,
-                   %(min_education)s,%(min_experience_years)s,%(weight_skills)s,%(weight_education)s,
-                   %(weight_experience)s,%(status)s) RETURNING *""", {**p, "u": g.user_id}, one=True)
+    settings, message = read_job_payload(request.get_json(silent=True) or {})
+    if message:
+        return err(message)
+    with db.transaction():
+        lock_recruiter()
+        if settings["status"] == "open" and (limit := job_limit()) is not None:
+            return upgrade_err(f"Your plan allows {limit} active job postings. Close a job or upgrade your plan.")
+        columns = ", ".join(JOB_SETTINGS)
+        values = ", ".join(f"%({column})s" for column in JOB_SETTINGS)
+        job = db.query(f"INSERT INTO jobs (user_id,{columns}) VALUES (%(user_id)s,{values}) RETURNING *",
+                       {**settings, "user_id": g.user_id}, one=True)
     return jsonify(job=job), 201
 
 
@@ -416,22 +483,61 @@ def get_job(job_id):
     return jsonify(job=job) if job else err("Job not found.", 404)
 
 
+def screen_job(job):
+    insights = current_plan()["ai_insights"]
+    rows = db.query("SELECT * FROM applicants WHERE job_id=%s ORDER BY id", (job["id"],))
+    for applicant in rows:
+        screen_applicant(job, applicant, insights)
+    return len(rows)
+
+
 @app.put("/api/jobs/<int:job_id>")
 @login_required
 def update_job(job_id):
-    if not own_job(job_id):
-        return err("Job not found.", 404)
-    p, msg = read_job_payload(request.get_json(silent=True) or {})
-    if msg:
-        return err(msg)
-    job = db.query(
-        """UPDATE jobs SET title=%(title)s, department=%(department)s, location=%(location)s,
-             employment_type=%(employment_type)s, description=%(description)s, required_skills=%(required_skills)s,
-             min_education=%(min_education)s, min_experience_years=%(min_experience_years)s,
-             weight_skills=%(weight_skills)s, weight_education=%(weight_education)s,
-             weight_experience=%(weight_experience)s, status=%(status)s
-           WHERE id=%(id)s AND user_id=%(u)s RETURNING *""", {**p, "id": job_id, "u": g.user_id}, one=True)
-    return jsonify(job=job)
+    payload = request.get_json(silent=True) or {}
+    settings, message = read_job_payload(payload)
+    if message:
+        return err(message)
+    with db.transaction():
+        lock_recruiter()
+        old = own_job(job_id, lock=True)
+        if not old:
+            return err("Job not found.", 404)
+        if "status" not in payload:
+            settings["status"] = old["status"]
+        if old["status"] == settings["status"] == "closed":
+            return err("Reopen screening to edit requirements.", 409)
+        if old["status"] != "open" and settings["status"] == "open" and (limit := job_limit()) is not None:
+            return upgrade_err(f"Your plan allows {limit} active job postings.")
+        assignments = ", ".join(f"{column}=%({column})s" for column in JOB_SETTINGS)
+        job = db.query(f"UPDATE jobs SET {assignments} WHERE id=%(id)s RETURNING *",
+                       {**settings, "id": job_id}, one=True)
+        changed = any(old[column] != job[column] for column in JOB_SETTINGS[5:] if column != "status")
+        rescored = screen_job(job) if changed else 0
+    return jsonify(job=job, rescreened=rescored)
+
+
+@app.patch("/api/jobs/<int:job_id>/screening-status")
+@login_required
+def update_screening_status(job_id):
+    payload = request.get_json(silent=True) or {}
+    status = payload.get("status")
+    if status not in ("open", "closed"):
+        return err("Choose open or closed screening.")
+    with db.transaction():
+        lock_recruiter()
+        job = own_job(job_id, lock=True)
+        if not job:
+            return err("Job not found.", 404)
+        if job["status"] != status:
+            if status == "open" and (limit := job_limit()) is not None:
+                return upgrade_err(f"Your plan allows {limit} active job postings.")
+            if status == "closed":
+                pending = sum(row["status"] == "new" for row in ranked(job))
+                if pending and payload.get("confirm_pending") is not True:
+                    return jsonify(error="Confirm closing with applicants still pending review.", pending=pending), 409
+            db.query("UPDATE jobs SET status=%s WHERE id=%s", (status, job_id))
+    return jsonify(status=status)
 
 
 @app.delete("/api/jobs/<int:job_id>")
@@ -446,18 +552,16 @@ def delete_job(job_id):
 @app.post("/api/jobs/<int:job_id>/rescreen")
 @login_required
 def rescreen_job(job_id):
-    """Recalculate every applicant's score (e.g. after changing requirements or weights)."""
-    job = own_job(job_id)
-    if not job:
-        return err("Job not found.", 404)
-    rows = db.query("SELECT * FROM applicants WHERE job_id=%s", (job_id,))
-    for a in rows:
-        save_result(job, a, use_ai=current_plan()["ai_insights"])
-        run_anomaly_checks(job, a)
-    return jsonify(ok=True, rescreened=len(rows))
+    with db.transaction():
+        job = own_job(job_id, lock=True)
+        if not job:
+            return err("Job not found.", 404)
+        if job["status"] != "open":
+            return err("Reopen screening to recalculate scores.", 409)
+        count = screen_job(job)
+    return jsonify(ok=True, rescreened=count)
 
 
-# ============================================================ resume upload
 @app.post("/api/jobs/<int:job_id>/upload")
 @login_required
 def upload_resumes(job_id):
@@ -480,14 +584,13 @@ def upload_resumes(job_id):
         if len(files) > max(left, 0):
             return upgrade_err(f"You have {max(left, 0)} resume(s) left this month on the {plan['name']} plan "
                                f"(limit {plan['resumes_per_month']}). Upgrade to keep screening.")
-    deep = plan["ai_insights"]
     results = []
     for f in files:
         name = f.filename or "resume.pdf"
         try:
             if not name.lower().endswith(".pdf"):
                 raise ValueError("Only PDF files are accepted.")
-            results.append({"file": name, "ok": True, **process_resume(job, f, deep)})
+            results.append({"file": name, "ok": True, **process_resume(job_id, f)})
         except ValueError as e:
             results.append({"file": name, "ok": False, "error": str(e)})
         except Exception:
@@ -498,27 +601,36 @@ def upload_resumes(job_id):
 
 # ============================================================== applicants
 RANKED_SQL = """
-SELECT a.id, a.full_name, a.email, a.phone, a.skills, a.total_experience_years, a.status, a.file_name,
-       a.created_at, r.total_score, r.skills_score, r.education_score, r.experience_score, r.recommendation,
+SELECT a.id, a.full_name, a.email, a.phone, a.skills, a.total_experience_years, a.status, a.file_name, a.legacy_screening_status,
+       a.created_at, a.decision_reviewed_at, a.file_hash IS NOT NULL AS resume_can_attach,
+       a.portfolio_url, a.resume_links, a.education, a.experience, a.review,
+       EXISTS (SELECT 1 FROM applicant_resume_files f WHERE f.applicant_id=a.id) AS resume_available,
+       r.total_score, r.skills_score, r.education_score, r.experience_score, r.recommendation,
        r.matched_skills, r.missing_skills, r.strengths, r.concerns, r.ai_summary,
+       r.baseline_score, r.model_score, r.review_pending, r.interview_guidance, r.qualification_checks, a.resume_partial,
        (SELECT COUNT(*) FROM anomalies x WHERE x.applicant_id=a.id AND x.type<>'system') AS anomaly_count
-FROM applicants a LEFT JOIN screening_results r ON r.applicant_id=a.id
+FROM applicants a LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
 WHERE a.job_id=%s ORDER BY r.total_score DESC NULLS LAST, a.id"""
 
 
-def ranked(job_id):
-    rows = db.query(RANKED_SQL, (job_id,))
+def ranked(job):
+    rows = db.query(RANKED_SQL, (job["id"],))
     for i, r in enumerate(rows, 1):
-        r["rank"] = i
+        r["rank"] = i if r["total_score"] is not None else None
+        r["interview_guidance"] = present_recommendation(r, job, r)
+        r["status"] = decision_status(r, r["interview_guidance"])
+        for key in ("portfolio_url", "resume_links", "education", "experience", "review", "qualification_checks"):
+            del r[key]
     return rows
 
 
 @app.get("/api/jobs/<int:job_id>/applicants")
 @login_required
 def job_applicants(job_id):
-    if not own_job(job_id):
+    job = own_job(job_id)
+    if not job:
         return err("Job not found.", 404)
-    return jsonify(applicants=ranked(job_id))
+    return jsonify(applicants=ranked(job))
 
 
 @app.get("/api/applicants/<int:applicant_id>")
@@ -528,44 +640,182 @@ def applicant_detail(applicant_id):
     if not a:
         return err("Applicant not found.", 404)
     a.pop("resume_text", None)
-    result = db.query("SELECT * FROM screening_results WHERE applicant_id=%s", (applicant_id,), one=True)
+    a["resume_available"] = bool(db.query(
+        "SELECT 1 FROM applicant_resume_files WHERE applicant_id=%s", (applicant_id,), one=True))
+    a["resume_can_attach"] = bool(a.pop("file_hash", None))
+    result = db.query("SELECT * FROM screening_results WHERE applicant_id=%s AND baseline_score IS NOT NULL",
+                      (applicant_id,), one=True)
     flags = db.query("SELECT * FROM anomalies WHERE applicant_id=%s ORDER BY "
                      "CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, id", (applicant_id,))
-    job = db.query("SELECT id, title, required_skills, min_education, min_experience_years, "
-                   "weight_skills, weight_education, weight_experience FROM jobs WHERE id=%s", (a["job_id"],), one=True)
+    job = own_job(a["job_id"])
+    guidance = present_recommendation(result, job, a)
+    if result:
+        result["interview_guidance"] = guidance
+    a["status"] = decision_status(a, guidance)
     return jsonify(applicant=a, result=result, anomalies=flags, job=job)
+
+
+@app.route("/api/applicants/<int:applicant_id>/resume", methods=["GET", "POST"])
+@login_required
+def applicant_resume(applicant_id):
+    applicant = own_applicant(applicant_id)
+    if not applicant:
+        return err("Applicant not found.", 404)
+    if request.method == "POST":
+        upload = request.files.get("file")
+        expected = applicant["file_hash"]
+        if not expected:
+            return err("The original file cannot be verified for this record. Upload it through Jobs & Screening.")
+        if not upload:
+            return err("Choose the original PDF.")
+        data = upload.stream.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024 or not data.startswith(b"%PDF"):
+            return err("Choose a PDF no larger than 10 MB.")
+        if hashlib.sha256(data).hexdigest() != expected:
+            return err("This is a different file. Choose the exact PDF used to screen this applicant.")
+        stored = db.query("""INSERT INTO applicant_resume_files (applicant_id, pdf)
+                             SELECT id, %s FROM applicants WHERE id=%s AND file_hash=%s
+                             ON CONFLICT (applicant_id) DO NOTHING RETURNING applicant_id""",
+                          (data, applicant_id, expected), one=True)
+        if not stored and not own_applicant(applicant_id):
+            return err("Applicant not found.", 404)
+        return jsonify(ok=True)
+    stored = db.query("SELECT pdf FROM applicant_resume_files WHERE applicant_id=%s", (applicant_id,), one=True)
+    if not stored:
+        return err("The original PDF was not stored. Attach the same PDF to view it here.", 404)
+    name = secure_filename(applicant["file_name"] or "resume.pdf") or "resume.pdf"
+    response = send_file(io.BytesIO(bytes(stored["pdf"])), mimetype="application/pdf", download_name=name)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @app.patch("/api/applicants/<int:applicant_id>")
 @login_required
 def update_applicant_status(applicant_id):
-    if not own_applicant(applicant_id):
-        return err("Applicant not found.", 404)
     status = (request.get_json(silent=True) or {}).get("status")
-    if status not in APPLICANT_STATUSES:
+    if not isinstance(status, str) or status not in APPLICANT_STATUSES:
         return err("Invalid status.")
-    db.query("UPDATE applicants SET status=%s WHERE id=%s", (status, applicant_id))
-    return jsonify(ok=True, status=status)
+    with db.transaction():
+        applicant, job = lock_applicant_job(applicant_id)
+        if not applicant:
+            return err("Applicant not found.", 404)
+        if job["status"] != "open":
+            return err("Reopen screening to change decisions.", 409)
+        result = db.query(
+            "UPDATE applicants SET status=%s, decision_reviewed_at=NOW() WHERE id=%s RETURNING decision_reviewed_at",
+            (status, applicant_id), one=True)
+    return jsonify(ok=True, status=status, decision_reviewed_at=result["decision_reviewed_at"])
 
 
 @app.delete("/api/applicants/<int:applicant_id>")
 @login_required
 def delete_applicant(applicant_id):
-    if not own_applicant(applicant_id):
-        return err("Applicant not found.", 404)
-    db.query("DELETE FROM applicants WHERE id=%s", (applicant_id,))
+    with db.transaction():
+        applicant, job = lock_applicant_job(applicant_id)
+        if not applicant:
+            return err("Applicant not found.", 404)
+        if job["status"] != "open":
+            return err("Reopen screening to remove applicants.", 409)
+        db.query("DELETE FROM applicants WHERE id=%s", (applicant_id,))
     return jsonify(ok=True)
+
+
+def lock_applicant_job(applicant_id):
+    applicant = own_applicant(applicant_id)
+    if not applicant:
+        return None, None
+    job = own_job(applicant["job_id"], lock=True)
+    return (own_applicant(applicant_id), job) if job else (None, None)
+
+
+@app.put("/api/applicants/<int:applicant_id>/review")
+@login_required
+def review_applicant(applicant_id):
+    payload = request.get_json(silent=True) or {}
+    with db.transaction():
+        applicant, job = lock_applicant_job(applicant_id)
+        if not applicant:
+            return err("Applicant not found.", 404)
+        if job["status"] != "open":
+            return err("Reopen screening to review evidence.", 409)
+        review = dict(applicant["review"])
+        original = applicant["extracted_evidence"] or {
+            key: applicant[key] for key in ("skills", "education", "experience")}
+        original.setdefault("computed_total_years", float(applicant["total_experience_years"]))
+        skills = applicant["skills"]
+        if "skills" in payload:
+            skills = clean_list(payload["skills"])
+            if skills != applicant["skills"] or payload.get("confirm_skills"):
+                review["skills"] = True
+        education = applicant["education"]
+        if "degree" in payload:
+            degree = clean_str(payload["degree"], 160)
+            field = clean_str(payload.get("field"), 120)
+            level = payload.get("education_level")
+            if level not in EDUCATION_OPTIONS:
+                return err("Choose an education level.")
+            if degree or field or level != "Any":
+                education = [{"degree": degree, "field": field, "level": None if level == "Any" else level}]
+            else:
+                education = []
+        for key, label in (("total_years", "Total years"), ("relevant_years", "Relevant years")):
+            if key not in payload:
+                continue
+            try:
+                value = payload[key]
+                years = None if value in (None, "") else float(value)
+            except (TypeError, ValueError):
+                return err(f"Enter valid {label.lower()}.")
+            if years is not None and not 0 <= years <= 80:
+                return err(f"{label} must be between 0 and 80.")
+            review[key] = years
+            if key == "relevant_years":
+                review["relevant_terms"] = job["relevant_terms"]
+        total_years = review.get("total_years")
+        if total_years is None:
+            total_years = original["computed_total_years"]
+        portfolio = applicant["portfolio_url"]
+        if "portfolio_url" in payload:
+            portfolio = safe_url(payload["portfolio_url"])
+            if payload["portfolio_url"] and not portfolio:
+                return err("Use a valid http:// or https:// portfolio link.")
+            if portfolio != applicant["portfolio_url"]:
+                review.pop("reviewed_portfolio", None)
+        if "credential_verified" in payload:
+            if payload["credential_verified"] and job["credential_name"]:
+                review["verified_credential"] = job["credential_name"]
+            else:
+                review.pop("verified_credential", None)
+        if "portfolio_reviewed" in payload:
+            if payload["portfolio_reviewed"]:
+                if not portfolio:
+                    return err("Save a portfolio link before marking it reviewed.")
+                review["reviewed_portfolio"] = portfolio
+            else:
+                review.pop("reviewed_portfolio", None)
+        if "notes" in payload:
+            review["notes"] = clean_str(payload["notes"], 1000)
+        updated = db.query("""UPDATE applicants SET skills=%s, education=%s, extracted_evidence=%s,
+                              review=%s, portfolio_url=%s, total_experience_years=%s
+                              WHERE id=%s RETURNING *""",
+                           (skills, Json(education), Json(original), Json(review), portfolio or None,
+                            total_years, applicant_id),
+                           one=True)
+        scores, _ = screen_applicant(job, updated, current_plan()["ai_insights"])
+    return jsonify(ok=True, total_score=scores["total_score"])
 
 
 @app.post("/api/applicants/<int:applicant_id>/rescreen")
 @login_required
 def rescreen_applicant(applicant_id):
-    a = own_applicant(applicant_id)
-    if not a:
-        return err("Applicant not found.", 404)
-    job = own_job(a["job_id"])
-    scores = save_result(job, a, use_ai=current_plan()["ai_insights"])
-    run_anomaly_checks(job, a)
+    with db.transaction():
+        applicant, job = lock_applicant_job(applicant_id)
+        if not applicant:
+            return err("Applicant not found.", 404)
+        if job["status"] != "open":
+            return err("Reopen screening to recalculate scores.", 409)
+        scores, _ = screen_applicant(job, applicant, current_plan()["ai_insights"])
     return jsonify(ok=True, total_score=scores["total_score"])
 
 
@@ -590,7 +840,7 @@ def job_report(job_id):
     job = own_job(job_id)
     if not job:
         return err("Job not found.", 404)
-    rows = ranked(job_id)
+    rows = ranked(job)
     scored = [r for r in rows if r["total_score"] is not None]
     scores = [float(r["total_score"]) for r in scored]
     by_rec = {}
@@ -629,17 +879,69 @@ def job_report_csv(job_id):
     out = io.StringIO()
     w = csv.writer(out)
     w.writerow(["Rank", "Name", "Email", "Phone", "Total Score", "Skills Score", "Education Score",
-                "Experience Score", "Years Experience", "Recommendation", "Status", "Matched Skills",
-                "Missing Skills", "Flags", "AI Summary"])
-    for r in ranked(job_id):
+                "Experience Score", "Years Experience", "Match Band", "AI Recommendation",
+                "Suggestion Reason", "Screening Decision", "Historical Status", "Matched Skills",
+                "Missing Skills", "Flags", "AI Summary", "Required Review Pending", "Resume Partially Read"])
+    for r in ranked(job):
         w.writerow([_csv_cell(x) for x in [
             r["rank"], r["full_name"], r["email"], r["phone"], r["total_score"], r["skills_score"],
             r["education_score"], r["experience_score"], r["total_experience_years"], r["recommendation"],
-            r["status"], "; ".join(r["matched_skills"] or []), "; ".join(r["missing_skills"] or []),
-            r["anomaly_count"], r["ai_summary"]]])
+            (r["interview_guidance"] or {}).get("label"),
+            (r["interview_guidance"] or {}).get("reason"),
+            APPLICANT_STATUSES.get(r["status"], LEGACY_STATUS_LABELS.get(r["status"], r["status"])),
+            LEGACY_STATUS_LABELS.get(r["legacy_screening_status"]), "; ".join(r["matched_skills"] or []),
+            "; ".join(r["missing_skills"] or []),
+            r["anomaly_count"], r["ai_summary"], r["review_pending"], r["resume_partial"]]])
     fname = re.sub(r"[^A-Za-z0-9_-]+", "_", job["title"]) or "report"
     return Response(out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="screening_{fname}.csv"'})
+
+
+@app.get("/api/jobs/<int:job_id>/interview-email")
+@login_required
+def interview_email(job_id):
+    job = own_job(job_id)
+    if not job:
+        return err("Job not found.", 404)
+    if job["status"] != "closed":
+        return err("End job screening before preparing the interviewer handoff.", 409)
+    if not current_plan()["csv_export"]:
+        return upgrade_err("Interview handoff with CSV is available on Pro and Business plans.")
+    applicants = [row for row in ranked(job) if row["status"] == "shortlisted"]
+    if not applicants:
+        return err("There are no shortlisted applicants for this job.")
+    requested = request.args.get("format")
+    if requested not in (None, "zip", "draft"):
+        return err("Unsupported handoff format.")
+    missing = [row["full_name"] or f"Applicant {row['id']}" for row in applicants if not row["resume_available"]]
+    if missing:
+        return err("Attach the original PDF for: " + ", ".join(missing) + ".")
+    title = " ".join(job["title"].split())
+    if not requested:
+        return jsonify(count=len(applicants), subject="Interview shortlist - " + title,
+                       gmail_client_id=os.getenv("GMAIL_OAUTH_CLIENT_ID", ""))
+    if requested == "draft" and not os.getenv("GMAIL_OAUTH_CLIENT_ID"):
+        return err("Google OAuth is not configured for this HirePoint deployment.")
+    ids = [row["id"] for row in applicants]
+    files = db.query(
+        "SELECT applicant_id, octet_length(pdf) AS length FROM applicant_resume_files WHERE applicant_id=ANY(%s)",
+        (ids,))
+    if {item["applicant_id"] for item in files} != set(ids):
+        return err("A shortlisted file changed. Refresh the job and try again.")
+    if sum(item["length"] for item in files) > PDF_LIMIT:
+        return err("The shortlist PDFs exceed the 18 MB handoff limit. Download individual résumés and share them separately.")
+    rows = db.query("SELECT applicant_id, pdf FROM applicant_resume_files WHERE applicant_id=ANY(%s)", (ids,))
+    pdfs = {row["applicant_id"]: bytes(row["pdf"]) for row in rows}
+    if set(pdfs) != set(ids):
+        return err("A shortlisted file changed. Refresh the job and try again.")
+    result = build_handoff(job, applicants, pdfs, requested)
+    if requested == "draft":
+        response = jsonify(raw=result)
+    else:
+        response = send_file(result, mimetype="application/zip", as_attachment=True,
+                             download_name="interview_shortlist.zip")
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 # ============================================================ subscription
@@ -684,7 +986,11 @@ def change_subscription():
 @app.get("/api/health")
 def health():
     try:
-        db.query("SELECT 1")
+        db.query("SELECT baseline_score, interview_guidance FROM screening_results LIMIT 0")
+        db.query("SELECT model_weight FROM jobs LIMIT 0")
+        db.query("SELECT resume_partial, legacy_screening_status, decision_reviewed_at FROM applicants LIMIT 0")
+        db.query("SELECT applicant_id FROM screening_usage LIMIT 0")
+        db.query("SELECT applicant_id FROM applicant_resume_files LIMIT 0")
         db_ok = True
     except Exception as e:
         log.error("DB check failed: %s", e)
@@ -695,7 +1001,9 @@ def health():
         model_ok = True
     except Exception:
         model_ok = False
-    return jsonify(status="ok" if db_ok and model_ok else "error", database=db_ok, model_ready=model_ok, model=ai_service.MODEL)
+    ready = db_ok and model_ok
+    return jsonify(status="ok" if ready else "error", database=db_ok, model_ready=model_ok,
+                   model=ai_service.MODEL, screening_release=5), 200 if ready else 503
 
 
 # Serve the frontend too when running locally (so one command starts everything).

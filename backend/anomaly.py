@@ -30,20 +30,20 @@ def check_missing(a, job):
         f.append(_flag("missing_info", "low", "No phone number found."))
     elif len(_digits(a["phone"])) < 7:
         f.append(_flag("inconsistency", "low", f"Phone number looks incomplete: {a['phone']}"))
-    if not a.get("skills"):
-        f.append(_flag("missing_info", "high", "No skills section detected."))
+    if not (a.get("skills") or a.get("matched_skills")):
+        f.append(_flag("missing_info", "high", "No skills could be confirmed from the available evidence."))
     if not a.get("education"):
         f.append(_flag("missing_info", "medium", "No education details found."))
     exp = a.get("experience") or []
     if not exp:
         sev = "medium" if float(job.get("min_experience_years") or 0) > 0 else "low"
-        f.append(_flag("missing_info", sev, "No work experience listed."))
+        f.append(_flag("missing_info", sev, "Work experience could not be extracted."))
     else:
         undated = [e for e in exp if not (scoring.parse_date(e.get("start")) and scoring.parse_date(e.get("end"), True))]
         if undated:
             f.append(_flag("missing_info", "low", f"{len(undated)} work entr{'y' if len(undated)==1 else 'ies'} missing readable dates."))
         if any(not e.get("company") for e in exp):
-            f.append(_flag("missing_info", "low", "Some work entries have no company name."))
+            f.append(_flag("missing_info", "low", "Company names could not be extracted for some work entries."))
     return f
 
 

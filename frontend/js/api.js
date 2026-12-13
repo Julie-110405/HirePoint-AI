@@ -33,15 +33,18 @@ async function api(path, { method = "GET", body, form } = {}) {
   return data;
 }
 
-async function downloadFile(path, filename) {
+async function fetchProtectedFile(path) {
   const res = await fetch(window.API_BASE + "/api" + path, { headers: { Authorization: "Bearer " + getToken() } });
   if (!res.ok) {
     let msg = "Download failed.";
     try { const d = await res.json(); if (d && d.error) msg = d.error; } catch (e) { /* no body */ }
     throw new ApiError(msg, res.status);
   }
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
+  return res.blob();
+}
+
+async function downloadFile(path, filename) {
+  const url = URL.createObjectURL(await fetchProtectedFile(path));
   const a = document.createElement("a");
   a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

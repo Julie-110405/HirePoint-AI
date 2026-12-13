@@ -6,6 +6,7 @@ total = skills_score*w_skills + education_score*w_education + experience_score*w
 import re
 from datetime import date
 from ml_service import predict, similarity
+from qualifications import degree_level, degree_matches, evidence_for, review_checks
 
 ALIASES = {
     "js": "javascript", "es6": "javascript", "ecmascript": "javascript",
@@ -40,6 +41,8 @@ def level_of(text):
     if not text:
         return 0
     t = str(text).lower().strip()
+    if degree_level(t):
+        return degree_level(t)
     for key, val in EDU_LEVELS.items():
         if t == key or t.startswith(key):
             return val
@@ -69,30 +72,37 @@ def _skill_equal(req, have):
     return bool(rt) and rt <= ht
 
 
-def _in_text(raw_skill, text):
-    if not text or not raw_skill:
-        return False
-    pat = r"(?<![a-z0-9])" + re.escape(raw_skill.lower().strip()) + r"(?![a-z0-9])"
-    return re.search(pat, text.lower()) is not None
+def skill_evidence(raw, applicant_skills, resume_text, confirmed=False):
+    normalized = norm_skill(raw)
+    aliases = [alias for alias, value in ALIASES.items() if value == normalized]
+    terms = [raw, normalized, *aliases]
+    positive, uncertain = evidence_for(terms, resume_text)
+    if confirmed:
+        matched = any(_skill_equal(normalized, norm_skill(skill)) for skill in applicant_skills or [])
+        return matched, (positive or "Confirmed by recruiter") if matched else "", ""
+    if any(_skill_equal(normalized, norm_skill(skill)) for skill in applicant_skills or []):
+        if not uncertain or positive:
+            return True, positive or "Extracted skill", ""
+    if positive:
+        return True, positive, ""
+    return False, "", uncertain
 
 
 def score_skills(required, applicant_skills, resume_text=""):
     required = [r for r in (required or []) if str(r).strip()]
     if not required:
         return 100.0, [], []
-    have = [norm_skill(s) for s in (applicant_skills or [])]
     matched, missing = [], []
     for raw in required:
-        req = norm_skill(raw)
-        if any(_skill_equal(req, h) for h in have) or _in_text(raw, resume_text):
-            matched.append(raw)
-        else:
-            missing.append(raw)
+        match, _, _ = skill_evidence(raw, applicant_skills, resume_text)
+        (matched if match else missing).append(raw)
     return round(len(matched) / len(required) * 100, 2), matched, missing
 
 
 # -------------------------------------------------------------- education
 def score_education(min_education, education_entries):
+    if min_education == "Any":
+        return 100.0
     required = level_of(min_education) or 1
     best = 0
     for e in education_entries or []:
@@ -172,6 +182,9 @@ def score_experience(min_years, years):
 
 
 # ------------------------------------------------------------------ total
+INTERVIEW_SCORE = 80
+
+
 def recommendation_for(total):
     if total >= 80:
         return "Strong Match"
@@ -182,19 +195,100 @@ def recommendation_for(total):
     return "Weak Match"
 
 
-def score_applicant(job, applicant):
-    """job / applicant are dicts. Returns dict of scores + matched/missing skills."""
-    s, matched, missing = score_skills(job.get("required_skills"), applicant.get("skills"),
-                                       applicant.get("resume_text", ""))
-    e = score_education(job.get("min_education"), applicant.get("education"))
-    x = score_experience(job.get("min_experience_years"), applicant.get("total_experience_years"))
+def score_applicant(job, applicant, *, include_model=True):
+    """Evaluate evidence; pending manual checks remain separate from the score."""
+    from skill_typos import resume_suggestions
+
+    review = applicant.get("review") or {}
+    required = job.get("required_skills") or []
+    skills = applicant.get("skills") or []
+    text = applicant.get("resume_text") or ""
+    skill_checks = []
+    for skill in required:
+        matched, proof, uncertain = skill_evidence(skill, skills, text, "skills" in review)
+        skill_checks.append({"label": skill, "state": "Matched" if matched else "Needs review",
+                             "evidence": proof or uncertain or "No clear evidence found."})
+    matched = [row["label"] for row in skill_checks if row["state"] == "Matched"]
+    missing = [row["label"] for row in skill_checks if row["state"] != "Matched"]
+    s = round(len(matched) / len(required) * 100, 2) if required else 100.0
+
+    education = applicant.get("education") or []
+    accepted = job.get("accepted_fields") or []
+    qualifying_education = [entry for entry in education if any(
+        degree_matches(field, entry.get("field")) or degree_matches(field, entry.get("degree"))
+        for field in accepted)]
+    field_entry = max(qualifying_education, key=lambda entry: max(level_of(entry.get("degree")),
+                      level_of(entry.get("level"))), default=None)
+    e = score_education(job.get("min_education"), education)
+    field_score = score_education(job.get("min_education"), qualifying_education) if field_entry else 0.0
+    if not accepted:
+        field_score = e
+    if accepted and job.get("field_required", True):
+        e = field_score
+
+    terms = job.get("relevant_terms") or []
+    relevant_entries = [entry for entry in (applicant.get("experience") or [])
+                        if evidence_for(terms, entry.get("title") or "")[0]]
+    years = applicant.get("total_experience_years")
+    relevant_years = review.get("relevant_years") if review.get("relevant_terms") == terms else None
+    confirmed_years = relevant_years is not None
+    if relevant_years is None and terms:
+        relevant_years = compute_experience_years(relevant_entries)
+    relevant_evidence = (f"{relevant_years:g} years confirmed by recruiter." if confirmed_years else
+                         "; ".join(f"{entry.get('title')} ({entry.get('start') or '?'} to {entry.get('end') or '?'})"
+                                   for entry in relevant_entries[:3]))
+    if terms and job.get("experience_required", True):
+        years = relevant_years
+
+    x = score_experience(job.get("min_experience_years"), years)
+    relevant_score = score_experience(job.get("min_experience_years"), relevant_years) if terms else x
     ws, we, wx = job["weight_skills"], job["weight_education"], job["weight_experience"]
     baseline = round((s * ws + e * we + x * wx) / 100, 2)
-    sim = similarity([norm_skill(k) for k in job.get("required_skills", [])], [norm_skill(k) for k in applicant.get("skills", [])])
-    ml = predict(s, e, x, sim)
-    total = round(0.5 * baseline + 0.5 * ml, 2)
+    sim = similarity([norm_skill(k) for k in required], [norm_skill(k) for k in skills])
+    model_weight = float(job.get("model_weight", 50)) / 100 if include_model else 0
+    ml = predict(s, e, x, sim, field_score, relevant_score) if model_weight else None
+    total = round(baseline * (1 - model_weight) + (ml or 0) * model_weight, 2)
+
+    field_match = field_entry is not None and field_score == 100
+    field_evidence = ((field_entry.get("field") or field_entry.get("degree") or "") +
+                      (" (minimum level unclear or below requirement)" if not field_match else "")) if field_entry else ""
+    checks = review_checks(job, applicant, field_match, field_evidence, relevant_years, relevant_evidence)
+    if required and not matched and "skills" not in review:
+        checks.insert(0, {"label": "Required skills", "required": True, "state": "Needs review",
+                          "evidence": "No required skills could be confirmed from the available text."})
+    suggestions = [] if "skills" in review else resume_suggestions(missing, text)
+    pending = [check["label"] for check in checks if check["required"] and check["state"] == "Needs review"]
+    reasons = []
+    if applicant.get("resume_partial"):
+        reasons.append("The PDF was only partially read.")
+    if pending:
+        reasons.append("Required checks pending: " + ", ".join(pending) + ".")
+    if suggestions:
+        reasons.append("Review possible spelling differences in required skills.")
+    if job.get("min_education") not in {None, "Any"} and not education:
+        reasons.append("The required education could not be confirmed from the PDF.")
+    if float(job.get("min_experience_years") or 0) > 0 and not years and review.get("total_years") is None:
+        reasons.append("The experience required for this job needs confirmation.")
+    if reasons:
+        interview = {"label": "Needs review", "reason": " ".join(reasons)}
+    elif total >= INTERVIEW_SCORE and not missing and e >= 100 and x >= 100:
+        method = "Hybrid" if model_weight else "Recruiter-weighted"
+        interview = {"label": "Consider for interview",
+                     "reason": f"{method} score {total:g}/100 meets the {INTERVIEW_SCORE} threshold and all configured requirements are evidenced."}
+    else:
+        unmet = (["skills: " + ", ".join(missing)] if missing else [])
+        if e < 100:
+            unmet.append("education")
+        if x < 100:
+            unmet.append("experience")
+        reason = "Requirements below target: " + "; ".join(unmet) + "." if unmet else f"Score {total:g}/100 is below the {INTERVIEW_SCORE} interview threshold."
+        interview = {"label": "Low match", "reason": reason}
     return {
-        "skills_score": s, "education_score": e, "experience_score": x,
-        "total_score": total, "ml_score": ml, "baseline_score": baseline, "matched_skills": matched, "missing_skills": missing,
-        "recommendation": recommendation_for(total),
+        "features": [s, e, x, sim, field_score, relevant_score],
+        "interview_guidance": {**interview, "typo_suggestions": suggestions},
+        "skills_score": s, "education_score": e, "experience_score": x, "experience_years": years,
+        "total_score": total, "ml_score": ml, "baseline_score": baseline, "matched_skills": matched,
+        "missing_skills": missing, "recommendation": recommendation_for(total),
+        "evidence": skill_checks, "qualification_checks": checks,
+        "review_pending": bool(reasons),
     }
