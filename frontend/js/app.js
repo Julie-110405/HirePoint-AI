@@ -825,6 +825,7 @@ async function applicantModal(id, onChange) {
   const root = openModal({ title: "Applicant details", body: loading(), wide: true });
   const modal = $(".modal", root);
   modal.classList.add("applicant-modal");
+  modal.parentElement.classList.add("applicant-overlay");
   let data;
   try { data = await api(`/applicants/${id}`); }
   catch (e) {
@@ -843,14 +844,17 @@ async function applicantModal(id, onChange) {
     <section class="applicant-overview" aria-label="Screening overview"><div class="detail-top">
       <div class="ring"><svg viewBox="0 0 140 140"><circle class="bg" cx="70" cy="70" r="60"/><circle class="fg" cx="70" cy="70" r="60" stroke="${RING_COLORS[cls]}" stroke-dasharray="${dash} 377"/></svg>
         <div class="num"><div>${r ? num(r.total_score) : "-"}<small>score</small></div></div></div>
-      <div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">${r ? recBadge(r.recommendation) : ""}<span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span></div>
+      <div class="applicant-score-details"><div class="applicant-statuses">${r ? recBadge(r.recommendation) : ""}<span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span></div>
         <div class="muted" style="margin-bottom:12px">Applied for <b style="color:var(--ink)">${esc(job.title)}</b>${a.file_name ? ` &middot; ${esc(a.file_name)}` : ""}</div>
         ${r ? `<div class="grid-3" style="gap:12px">${[["Skills", r.skills_score, job.weight_skills], ["Education", r.education_score, job.weight_education], ["Experience", r.experience_score, job.weight_experience]].map(([l, v, w]) =>
           `<div><div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px"><span>${l} <span class="muted">(${w}%)</span></span><span>${num(v)}</span></div><div class="bar ${scoreClass(v)}" style="margin-top:6px"><i style="width:${v}%"></i></div></div>`).join("")}</div>` : ""}</div>
     </div>
 
-    ${r ? `<p class="mini-scores"><span>Recruiter-weighted: ${num(r.baseline_score)}</span><span>${aiCaption("Random Forest")}: ${r.model_score == null ? "Off for this job" : num(r.model_score)}</span>
-      ${r.review_pending ? '<span class="badge sev-medium">Required evidence needs review</span>' : ""}</p>`
+    ${r ? `<dl class="applicant-score-cards">
+      <div><dt>Recruiter-weighted</dt><dd>${num(r.baseline_score)}</dd></div>
+      <div><dt>${aiCaption("Random Forest")}</dt><dd>${r.model_score == null ? "Off for this job" : num(r.model_score)}</dd></div>
+    </dl>
+    ${r.review_pending ? '<p class="applicant-review-note"><span class="badge sev-medium">Required evidence needs review</span></p>' : ""}`
       : '<div class="notice">Recalculate to obtain a score with the current model.</div>'}
     </section>
     ${a.resume_partial ? '<div class="notice">Resume partially read. A page was unreadable or the document exceeded the extraction limit. Review the original PDF.</div>' : ""}
@@ -899,7 +903,7 @@ async function applicantModal(id, onChange) {
     <p class="report-note">Scores and recommendations are AI-assisted estimates to support your review. They do not replace your judgment, and the final hiring decision is yours.</p>`;
 
   $(".modal", root).insertAdjacentHTML("beforeend", `<div class="modal-foot">
-      <button class="btn btn-danger" id="d-del" ${closed ? "disabled" : ""} style="margin-right:auto">Delete</button>
+      <button class="btn btn-danger" id="d-del" ${closed ? "disabled" : ""}>Delete</button>
       ${resumeAction(a)}
       <button class="btn" id="d-rescreen" ${closed ? "disabled" : ""}>Recalculate score</button><button class="btn btn-primary" id="d-close">Close</button></div>`);
 
