@@ -3,8 +3,6 @@
 RECOMMENDATIONS = {
     "Strong Match": ("Consider for Interview", "shortlisted",
                      "The available evidence supports considering this applicant for an initial interview."),
-    "Good Match": ("Needs Further Review", "new",
-                   "The score shows a good match. Review the evidence before deciding whether to advance."),
     "Possible Match": ("Needs Further Review", "new",
                        "The score shows a possible match. Review the evidence against the job requirements."),
     "Weak Match": ("Not Recommended", "rejected",
@@ -15,8 +13,6 @@ RECOMMENDATIONS = {
 def recommendation_for(total):
     if total >= 80:
         return "Strong Match"
-    if total >= 65:
-        return "Good Match"
     if total >= 50:
         return "Possible Match"
     return "Weak Match"

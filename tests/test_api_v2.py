@@ -92,7 +92,7 @@ def run():
             video = {"title": "Video Editor", "required_skills": ["video editing"], "min_education": "Any",
                      "portfolio_mode": "required", "model_weight": 0}
             video_id = call("POST", "/jobs", 201, headers, json=video).json["job"]["id"]
-            call("POST", "/jobs", 402, headers, json=video)
+            call("POST", "/jobs", 201, headers, json=video)
             call("GET", f"/jobs/{job}/applicants", 404, other)
 
             def upload(job_id, *names):
@@ -184,15 +184,14 @@ def run():
             closed_at = call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True}).json["screening_closed_at"]
             assert closed_at and call("PATCH", screening, auth=headers, json={"status": "closed"}).json["screening_closed_at"] == closed_at
             assert call("GET", f"/jobs/{video_id}", auth=headers).json["job"]["screening_closed_at"] == closed_at
-            call("GET", handoff, 402, headers)
+            assert call("GET", handoff, auth=headers).json["count"] == 1
             call("GET", handoff, 404, other)
             call("POST", f"/jobs/{video_id}/upload", 400, headers)
             call("PATCH", f"/applicants/{video_aid}", 409, headers, json={"status": "new"})
             call("GET", f"/reports/job/{video_id}", auth=headers)
             assert call("GET", pdf_path, auth=headers).data == original_pdf
-            with patch.object(server, "current_plan", return_value={"csv_export": True}), patch.dict(
-                os.environ, {"GMAIL_OAUTH_CLIENT_ID": "fixture.apps.googleusercontent.com"}
-            ):
+            assert call("GET", "/subscription", auth=headers).json["plan"] == "free"
+            with patch.dict(os.environ, {"GMAIL_OAUTH_CLIENT_ID": "fixture.apps.googleusercontent.com"}):
                 metadata = call("GET", handoff, auth=headers).json
                 assert metadata["count"] == 1 and metadata["report_count"] == 2
                 report = call("GET", f"/reports/job/{video_id}/csv", auth=headers).data
@@ -218,7 +217,7 @@ def run():
             assert call("GET", "/subscription", auth=headers).json["usage"]["resumes_this_month"] == usage_before
             assert call("PATCH", screening, auth=headers, json={"status": "closed", "confirm_pending": True}).json["screening_closed_at"] > closed_at
             call("POST", "/jobs", 201, headers, json=video)
-            call("PATCH", screening, 402, headers, json={"status": "open"})
+            call("PATCH", screening, auth=headers, json={"status": "open"})
             call("POST", "/subscription", auth=headers, json={"plan": "pro"})
             export = call("GET", f"/reports/job/{job}/csv", auth=headers)
             assert b"Required Review Pending" in export.data and b"AI Recommendation" in export.data

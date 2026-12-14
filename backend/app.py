@@ -49,7 +49,6 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 EDUCATION_OPTIONS = ["Any", "High School", "Associate", "Bachelor", "Master", "Doctorate"]
 APPLICANT_STATUSES = {"new": "Pending Review", "shortlisted": "Shortlisted for Interview", "rejected": "Not Advanced"}
 LEGACY_STATUS_LABELS = {"interview": "Legacy: Interview", "hired": "Legacy: Hired"}
-MAX_FILES_PER_UPLOAD = 20
 
 
 class JSONProvider(DefaultJSONProvider):
@@ -137,8 +136,7 @@ def usage_for(user_id):
     month = db.query(
         """SELECT COUNT(*) AS n FROM screening_usage
            WHERE user_id=%s AND screened_at >= date_trunc('month', NOW())""", (user_id,), one=True)
-    jobs = db.query("SELECT COUNT(*) AS n FROM jobs WHERE user_id=%s AND status='open'", (user_id,), one=True)
-    return {"resumes_this_month": int(month["n"]), "jobs": int(jobs["n"])}
+    return {"resumes_this_month": int(month["n"])}
 
 
 def ensure_subscription_schema():
@@ -346,9 +344,8 @@ def dashboard():
         {"u": uid}, one=True)
     distribution = db.query(
         """SELECT CASE WHEN r.total_score>=80 THEN 'Strong (80-100)'
-                       WHEN r.total_score>=65 THEN 'Good (65-79)'
-                       WHEN r.total_score>=50 THEN 'Possible (50-64)'
-                       ELSE 'Weak (0-49)' END AS bucket, COUNT(*) AS count
+                       WHEN r.total_score>=50 THEN 'Possible (50–below 80)'
+                       ELSE 'Weak (Below 50)' END AS bucket, COUNT(*) AS count
            FROM screening_results r JOIN jobs j ON j.id=r.job_id WHERE j.user_id=%s AND r.baseline_score IS NOT NULL GROUP BY 1""", (uid,))
     decision_rows = db.query(
         """SELECT a.status, a.decision_reviewed_at, a.full_name, a.education, a.experience,
@@ -377,6 +374,8 @@ def dashboard():
         """SELECT a.id, a.full_name, j.title AS job_title, r.total_score, r.recommendation
            FROM screening_results r JOIN applicants a ON a.id=r.applicant_id JOIN jobs j ON j.id=r.job_id
            WHERE j.user_id=%s AND r.baseline_score IS NOT NULL ORDER BY r.total_score DESC LIMIT 5""", (uid,))
+    for applicant in top:
+        applicant["recommendation"] = recommendation_for(applicant["total_score"])
     recent = db.query(
         """SELECT a.id, a.full_name, a.created_at, j.title AS job_title, r.total_score
            FROM applicants a JOIN jobs j ON j.id=a.job_id LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
@@ -454,11 +453,6 @@ JOB_SETTINGS = ("title", "department", "location", "employment_type", "descripti
                 "experience_required", "credential_name", "credential_required", "portfolio_mode", "model_weight")
 
 
-def job_limit():
-    limit = current_plan()["max_jobs"]
-    return limit if limit is not None and usage_for(g.user_id)["jobs"] >= limit else None
-
-
 @app.post("/api/jobs")
 @login_required
 def create_job():
@@ -467,8 +461,6 @@ def create_job():
         return err(message)
     with db.transaction():
         lock_recruiter()
-        if settings["status"] == "open" and (limit := job_limit()) is not None:
-            return upgrade_err(f"Your plan allows {limit} active job postings. Close a job or upgrade your plan.")
         columns = ", ".join(JOB_SETTINGS)
         values = ", ".join(f"%({column})s" for column in JOB_SETTINGS)
         job = db.query(f"INSERT INTO jobs (user_id,{columns}) VALUES (%(user_id)s,{values}) RETURNING *",
@@ -507,8 +499,6 @@ def update_job(job_id):
             settings["status"] = old["status"]
         if old["status"] == settings["status"] == "closed":
             return err("Reopen screening to edit requirements.", 409)
-        if old["status"] != "open" and settings["status"] == "open" and (limit := job_limit()) is not None:
-            return upgrade_err(f"Your plan allows {limit} active job postings.")
         assignments = ", ".join(f"{column}=%({column})s" for column in JOB_SETTINGS)
         job = db.query(f"UPDATE jobs SET {assignments} WHERE id=%(id)s RETURNING *",
                        {**settings, "id": job_id}, one=True)
@@ -530,8 +520,6 @@ def update_screening_status(job_id):
         if not job:
             return err("Job not found.", 404)
         if job["status"] != status:
-            if status == "open" and (limit := job_limit()) is not None:
-                return upgrade_err(f"Your plan allows {limit} active job postings.")
             if status == "closed":
                 pending = sum(row["status"] == "new" for row in ranked(job))
                 if pending and payload.get("confirm_pending") is not True:
@@ -575,8 +563,6 @@ def upload_resumes(job_id):
     files = request.files.getlist("files")
     if not files:
         return err("Please choose at least one PDF resume.")
-    if len(files) > MAX_FILES_PER_UPLOAD:
-        return err(f"Upload at most {MAX_FILES_PER_UPLOAD} resumes at a time.")
     plan = current_plan()
     if len(files) > plan["files_per_upload"]:
         return upgrade_err(f"The {plan['name']} plan screens up to {plan['files_per_upload']} resumes per upload. "
@@ -654,7 +640,12 @@ def applicant_detail(applicant_id):
     job = own_job(a["job_id"])
     guidance = present_recommendation(result, job, a)
     if result:
-        result["recommendation"] = recommendation_for(result["total_score"])
+        stored_band = result["recommendation"]
+        band = recommendation_for(result["total_score"])
+        result["recommendation"] = band
+        summary = result["ai_summary"] or ""
+        if stored_band and stored_band != band and summary.startswith(stored_band + " with an overall score"):
+            result["ai_summary"] = band + summary[len(stored_band):]
         result["interview_guidance"] = guidance
     a["status"] = decision_status(a, guidance)
     return jsonify(applicant=a, result=result, anomalies=flags, job=job)
@@ -914,8 +905,6 @@ def job_report_csv(job_id):
     job = own_job(job_id)
     if not job:
         return err("Job not found.", 404)
-    if not current_plan()["csv_export"]:
-        return upgrade_err("CSV export is available on the Pro and Business plans.")
     return Response(report_csv(ranked(job)), mimetype="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{report_filename(job)}"'})
 
@@ -928,8 +917,6 @@ def interview_email(job_id):
         return err("Job not found.", 404)
     if job["status"] != "closed":
         return err("End job screening before preparing the interviewer handoff.", 409)
-    if not current_plan()["csv_export"]:
-        return upgrade_err("Interview handoff with CSV is available on Pro and Business plans.")
     report_rows = ranked(job)
     applicants = [row for row in report_rows if row["status"] == "shortlisted"]
     if not applicants:

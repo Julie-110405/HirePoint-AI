@@ -2,7 +2,7 @@
 
 Business model: recruiters / HR teams (companies) are the paying users.
 Applicants never pay and never need an account.
-Plans differ in volume (resumes per month, active jobs), automation (files per upload)
+Plans differ in volume (resumes per month), automation (files per upload)
 and depth of AI insight (Detailed model score breakdowns, CSV export).
 
 Checkout is a DEMO: no real payment is collected (see POST /api/subscription in app.py).
@@ -14,19 +14,17 @@ PLANS = {
         "name": "Free",
         "price_php": 0,
         "tagline": "Try HirePoint AI on a small hiring pipeline.",
-        "resumes_per_month": 20,      # None = unlimited
-        "max_jobs": 2,                # None = unlimited
+        "resumes_per_month": 50,      # None = unlimited
         "files_per_upload": 5,
-        "ai_insights": False,         # Detailed model score breakdown per applicant
-        "csv_export": False,
+        "ai_insights": True,         # Detailed model score breakdown per applicant
+        "csv_export": True,
     },
     "pro": {
         "key": "pro",
         "name": "Pro",
         "price_php": 499,
         "tagline": "For HR teams screening every week.",
-        "resumes_per_month": 50,
-        "max_jobs": 10,
+        "resumes_per_month": 5000,
         "files_per_upload": 20,
         "ai_insights": True,
         "csv_export": True,
@@ -35,10 +33,9 @@ PLANS = {
         "key": "business",
         "name": "Business",
         "price_php": 1499,
-        "tagline": "High-volume hiring with no limits.",
+        "tagline": "For teams managing large hiring campaigns.",
         "resumes_per_month": None,
-        "max_jobs": None,
-        "files_per_upload": 20,
+        "files_per_upload": 50,
         "ai_insights": True,
         "csv_export": True,
     },

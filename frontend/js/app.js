@@ -20,6 +20,15 @@ function decisionOptions(status) {
   const legacy = HISTORICAL[status] ? `<option selected disabled>${esc(HISTORICAL[status])}</option>` : "";
   return legacy + STATUSES.map((value) => `<option value="${value}" ${value === status ? "selected" : ""}>${esc(DECISIONS[value])}</option>`).join("");
 }
+const bulbIcon = '<svg class="bulb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6m-5 3h4m-4-6a5 5 0 1 1 4 0v3h-4zM12 1v2M4 5l2 2m14-2-2 2"/></svg>';
+const aiCaption = (label) => `<span class="ai-caption">${bulbIcon}${esc(label)}</span>`;
+const datasetSources = () => `<div class="dataset-sources" aria-label="Model data sources">
+  <a href="https://psa.gov.ph/classification/psoc" target="_blank" rel="noopener noreferrer">PSA</a>
+  <a href="https://www.tesda.gov.ph/" target="_blank" rel="noopener noreferrer">TESDA</a>
+  <a href="https://www.onetonline.org/" target="_blank" rel="noopener noreferrer">O*NET</a>
+  <a href="https://huggingface.co/datasets/michaelozon/candidate-matching-synthetic" target="_blank" rel="noopener noreferrer">Michael Ozon’s Candidate-Job Matching Dataset</a>
+</div>`;
+
 function recommendationCard(guidance) {
   if (!guidance) return '<p class="muted">Recalculate the score to generate a recommendation.</p>';
   const tone = { "Consider for Interview": "strong", "Needs Further Review": "possible", "Not Recommended": "weak" }[guidance.label] || "none";
@@ -28,7 +37,7 @@ function recommendationCard(guidance) {
 
 function screeningDecision(applicant, guidance, closed) {
   return `<div class="decision-panel" data-decision-for="${applicant.id}">
-    <p class="decision-caption">AI Recommendation</p>${recommendationCard(guidance)}
+    <p class="decision-caption">${aiCaption("AI Recommendation")}</p>${recommendationCard(guidance)}
     <label class="decision-caption">Screening decision<select class="status-select" ${closed ? "disabled" : ""}>${decisionOptions(applicant.status)}</select></label>
     <span class="sub" aria-live="polite">${applicant.decision_reviewed_at ? "Recruiter decision" : "Follows AI recommendation"}</span>
     ${!closed && guidance && applicant.decision_reviewed_at ? '<button type="button" class="btn btn-sm" data-follow-ai>Follow AI recommendation</button>' : ""}
@@ -78,23 +87,31 @@ function wireResumeActions(scope, onAttach) {
     button.disabled = true;
     try {
       const file = await fetchProtectedFile(`/applicants/${button.dataset.resumeView}/resume`);
+      if (!button.isConnected) return;
       const url = URL.createObjectURL(file);
+      const controller = new AbortController();
       const dialog = document.createElement("dialog");
       dialog.className = "resume-viewer";
       dialog.setAttribute("aria-label", "Original résumé");
       dialog.innerHTML = `<div class="resume-viewer-head"><h3>Original résumé</h3><div class="actions">
         <a class="btn btn-sm" target="_blank" rel="noopener noreferrer">Open PDF in new tab</a>
         <form method="dialog"><button type="submit" class="btn btn-sm">Close</button></form></div></div>
-        <iframe title="Original résumé PDF"></iframe>`;
+        <div class="resume-pages" tabindex="0" aria-label="Original résumé pages">${loading("Loading résumé…")}</div>`;
       $("a", dialog).href = url;
-      $("iframe", dialog).src = url;
       dialog.addEventListener("close", () => {
+        controller.abort();
         dialog.remove();
         setTimeout(() => URL.revokeObjectURL(url), 120000);
         button.focus();
-      }, { once: true });
+      }, {once: true});
       document.body.append(dialog);
       dialog.showModal();
+      const pages = $(".resume-pages", dialog);
+      await renderResumePages(file, pages, controller.signal).catch(() => {
+        if (!controller.signal.aborted) {
+          pages.innerHTML = '<p class="notice" role="status">This PDF could not be displayed here. Choose Open PDF in new tab to view the original.</p>';
+        }
+      });
     } catch (error) { toast(error.message, "error"); }
     finally { button.disabled = false; }
   });
@@ -122,15 +139,15 @@ function qualificationOptions(hasDetails, required) {
     .map(([value, label]) => `<option value="${value}" ${value === chosen ? "selected" : ""}>${label}</option>`).join("");
 }
 const EDU_OPTIONS = ["Any", "High School", "Associate", "Bachelor", "Master", "Doctorate"];
-const RING_COLORS = { strong: "#16a34a", good: "#2563eb", possible: "#f59e0b", weak: "#dc2626" };
+const RING_COLORS = { strong: "#16a34a", possible: "#f59e0b", weak: "#dc2626" };
 
 function scoreClass(score) {
   score = Number(score);
-  return score >= 80 ? "strong" : score >= 65 ? "good" : score >= 50 ? "possible" : "weak";
+  return score >= 80 ? "strong" : score >= 50 ? "possible" : "weak";
 }
 function recBadge(rec) {
   if (!rec) return '<span class="badge b-none">Not screened</span>';
-  const cls = { "Strong Match": "strong", "Good Match": "good", "Possible Match": "possible", "Weak Match": "weak" }[rec] || "none";
+  const cls = { "Strong Match": "strong", "Possible Match": "possible", "Weak Match": "weak" }[rec] || "none";
   return `<span class="badge b-${cls}">${esc(rec)}</span>`;
 }
 const statusBadge = (s) => `<span class="badge b-${esc(s)}">${esc(cap(s))}</span>`;
@@ -153,7 +170,14 @@ function toast(message, type = "") {
 function emptyState(title, text, action = "") {
   return `<div class="empty"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm1 7V3.5L19.5 9H15z"/></svg><h3>${esc(title)}</h3><p>${esc(text)}</p>${action}</div>`;
 }
-const loading = (t = "Loading...") => `<div class="loading"><span class="spinner dark"></span><div style="margin-top:10px">${esc(t)}</div></div>`;
+const loading = (label = "Loading…") => `<div class="loading" role="status">
+  <div class="loader-scan-stage" aria-hidden="true">
+    <i class="loader-sheet"></i><i class="loader-sheet"></i><img src="img/hirepoint-icon.svg" alt="">
+    <i class="loader-corner top-left"></i><i class="loader-corner top-right"></i>
+    <i class="loader-corner bottom-left"></i><i class="loader-corner bottom-right"></i>
+    <i class="loader-scan-line"></i>
+  </div><strong>${esc(label)}</strong>
+</div>`;
 
 // ---- modal
 function openModal({ title, body, footer = "", wide = false }) {
@@ -169,7 +193,7 @@ function openModal({ title, body, footer = "", wide = false }) {
   return root;
 }
 function closeModal() { $("#modal-root").innerHTML = ""; document.body.style.overflow = ""; }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$(".resume-viewer[open]")) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("dialog[open]")) closeModal(); });
 
 function confirmBox(message, okLabel = "Confirm", danger = false) {
   return new Promise((resolve) => {
@@ -185,7 +209,16 @@ function confirmBox(message, okLabel = "Confirm", danger = false) {
 // ================================================================== auth
 const state = { user: null, sub: null, welcome: false };
 
+function setSidebarOpen(open, returnFocus = false) {
+  $("#sidebar").classList.toggle("open", open);
+  const menu = $("#menu-btn");
+  menu.setAttribute("aria-expanded", String(open));
+  if (open) ($(".nav .active") || $(".nav a")).focus();
+  if (returnFocus) menu.focus();
+}
+
 function showAuth() {
+  setSidebarOpen(false);
   $("#app-shell").classList.add("hidden");
   $("#auth-screen").classList.remove("hidden");
 }
@@ -194,12 +227,27 @@ function showApp() {
   $("#app-shell").classList.remove("hidden");
   $("#user-name").textContent = state.user.full_name;
   $("#user-company").textContent = state.user.company || state.user.email;
-  $("#user-avatar").textContent = (state.user.full_name || "U").trim().charAt(0).toUpperCase();
+  const portrait = (Number(state.user.id) || 0) % 4;
+  $("#user-avatar").className = `avatar avatar-${portrait}`;
   updatePlanChip();
 }
 function logout() { setToken(null); state.user = null; state.sub = null; state.welcome = false; location.hash = ""; showAuth(); }
 
 function initAuth() {
+  $$("[data-password-toggle]").forEach((button) => {
+    const input = document.getElementById(button.getAttribute("aria-controls"));
+    button.addEventListener("click", () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.setAttribute("aria-pressed", String(show));
+      button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+    input.form.addEventListener("reset", () => {
+      input.type = "password";
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-label", "Show password");
+    });
+  });
   $$("[data-auth-tab]").forEach((btn) => btn.addEventListener("click", () => {
     $$("[data-auth-tab]").forEach((b) => b.classList.toggle("active", b === btn));
     $("#login-form").classList.toggle("hidden", btn.dataset.authTab !== "login");
@@ -221,8 +269,33 @@ function initAuth() {
   });
   submit("#login-form", "#login-error", "/auth/login");
   submit("#register-form", "#register-error", "/auth/register");
-  $("#logout-btn").addEventListener("click", logout);
-  $("#menu-btn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+  $("#logout-btn").addEventListener("click", () => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "logout-confirmation";
+    dialog.setAttribute("aria-labelledby", "logout-title");
+    dialog.innerHTML = `<h3 id="logout-title">Log out of HirePoint AI?</h3>
+      <form method="dialog" class="actions">
+        <button type="submit" class="btn" value="cancel" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-primary" value="logout">Log out</button>
+      </form>`;
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (dialog.returnValue === "logout") logout();
+    }, {once: true});
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  $("#menu-btn").addEventListener("click", () => setSidebarOpen(!$("#sidebar").classList.contains("open")));
+  $("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false, true));
+  $(".nav").addEventListener("click", (e) => {
+    if (e.target.closest("a") && $("#sidebar").classList.contains("open")) setSidebarOpen(false, true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#sidebar").classList.contains("open") && !$("dialog[open]")) {
+      setSidebarOpen(false, true);
+    }
+  });
+  window.matchMedia("(max-width: 980px)").addEventListener("change", () => setSidebarOpen(false));
   window.addEventListener("hirepoint:unauthorized", () => { if (state.user) { toast("Session expired. Please sign in again.", "error"); logout(); } });
 }
 
@@ -241,12 +314,17 @@ async function route() {
   const hash = location.hash || "#/dashboard";
   const r = routes.find((x) => x.re.test(hash));
   if (!r) { location.hash = "#/dashboard"; return; }
-  $$(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === r.nav));
+  $$(".nav a").forEach((link) => {
+    const active = link.dataset.nav === r.nav;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
   $("#page-title").textContent = r.title;
-  $("#sidebar").classList.remove("open");
+  if ($("#sidebar").classList.contains("open")) setSidebarOpen(false, true);
   closeModal();
   const view = $("#view");
-  view.innerHTML = loading();
+  view.innerHTML = loading(r.nav === "reports" && hash.startsWith("#/reports/") ? "Building report…" : undefined);
   window.scrollTo(0, 0);
   try { await r.fn(view, ...(hash.match(r.re).slice(1))); }
   catch (e) { view.innerHTML = emptyState("Something went wrong", e.message); }
@@ -257,11 +335,11 @@ window.addEventListener("hashchange", route);
 async function viewDashboard(view) {
   const d = await api("/dashboard");
   const s = d.stats;
-  const buckets = ["Strong (80-100)", "Good (65-79)", "Possible (50-64)", "Weak (0-49)"];
-  const cls = ["strong", "good", "possible", "weak"];
+  const buckets = ["Strong (80-100)", "Possible (50–below 80)", "Weak (Below 50)"];
+  const cls = ["strong", "possible", "weak"];
   const counts = buckets.map((b) => Number((d.distribution.find((x) => x.bucket === b) || {}).count || 0));
   const max = Math.max(1, ...counts);
-  const statusCounts = [...STATUSES, ...Object.keys(HISTORICAL).filter((key) => d.by_status.some((row) => row.status === key))].map((st) => [st, Number((d.by_status.find((x) => x.status === st) || {}).count || 0)]);
+  const statusCounts = STATUSES.map((st) => [st, Number((d.by_status.find((x) => x.status === st) || {}).count || 0)]);
 
   view.innerHTML = `
     <div class="page-head"><div><h2>Welcome back, ${esc(state.user.full_name.split(" ")[0])}</h2>
@@ -287,7 +365,7 @@ async function viewDashboard(view) {
       </div>
       <div class="stack">
         <div class="card"><h3>Compatibility distribution</h3>
-          <div class="hbar-list">${buckets.map((b, i) => `<div class="hbar-row"><span>${b.split(" ")[0]}<br><span class="muted" style="font-size:11px">${b.match(/\(.*\)/)[0]}</span></span><div class="bar ${cls[i]}"><i style="width:${counts[i] / max * 100}%"></i></div><b>${counts[i]}</b></div>`).join("")}</div></div>
+          <div class="hbar-list">${buckets.map((b, i) => `<div class="hbar-row"><span>${b.split(" ")[0]} Match<br><span class="muted" style="font-size:11px">${b.match(/\(.*\)/)[0]}</span></span><div class="bar ${cls[i]}"><i style="width:${counts[i] / max * 100}%"></i></div><b>${counts[i]}</b></div>`).join("")}</div></div>
         <div class="card"><h3>Screening decisions</h3>
           <div class="hbar-list">${statusCounts.map(([st, c]) => `<div class="hbar-row"><span>${esc(decisionLabel(st))}</span><div class="bar"><i style="width:${c / Math.max(1, ...statusCounts.map((x) => x[1])) * 100}%"></i></div><b>${c}</b></div>`).join("")}</div></div>
         <div class="card"><h3>Top ranked applicants</h3>
@@ -339,7 +417,7 @@ function jobModal(job, onSaved) {
         <label>Employment type<select name="employment_type">${["Full-time", "Part-time", "Contract", "Internship"].map((t) => `<option ${t === j.employment_type ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       </div>
       <label>Description<textarea name="description" maxlength="5000" placeholder="What will this person do?">${esc(j.description)}</textarea></label>
-      <div><label>Required skills * <span class="muted">(press Enter or comma after each skill)</span></label>
+      <div class="job-skill-field"><label for="skill-input">Required skills * <span class="muted">(press Enter or comma after each skill)</span></label>
         <div class="tag-input" id="skill-box"><input id="skill-input" placeholder="e.g. Lesson planning, Excel, or video editing"></div><div id="skill-suggestions" aria-live="polite"></div></div>
       <div class="grid-2">
         <label>Minimum education<select name="min_education">${EDU_OPTIONS.map((o) => `<option ${o === j.min_education ? "selected" : ""}>${o}</option>`).join("")}</select></label>
@@ -428,7 +506,7 @@ function jobModal(job, onSaved) {
       }) : { suggestions: [] };
       if (suggestions.length) {
         spellBox.innerHTML = suggestions.map(({ typed, suggested }, index) =>
-          `<div class="result-row"><span>${esc(typed)}: did you mean <b>${esc(suggested)}</b>?</span>
+          `<div class="result-row"><span>${bulbIcon} ${esc(typed)}: did you mean <b>${esc(suggested)}</b>?</span>
           <span><button type="button" class="btn btn-sm" data-spell-use="${index}">Use suggestion</button>
           <button type="button" class="btn btn-sm" data-spell-keep="${index}">Keep as typed</button></span></div>`
         ).join("");
@@ -493,14 +571,31 @@ function endScreeningModal(job, applicants) {
   };
 }
 
+// Keep multipart overhead below the server's 60 MiB request limit.
+function* uploadRequests(files) {
+  const byteBudget = 50 * 1024 * 1024;
+  let request = [], bytes = 0;
+  for (const file of files) {
+    if (request.length === 20 || bytes + file.size > byteBudget) {
+      yield request;
+      request = [];
+      bytes = 0;
+    }
+    request.push(file);
+    bytes += file.size;
+  }
+  if (request.length) yield request;
+}
+
 async function viewJobDetail(view, id) {
   const [{ job }, { applicants }] = await Promise.all([api(`/jobs/${id}`), api(`/jobs/${id}/applicants`)]);
   const closed = job.status === "closed";
   let list = applicants;
   let files = [];
+  let uploading = false;
 
   view.innerHTML = `
-    <a class="back" href="#/jobs">&larr; All jobs</a>
+    <a class="back jobs-back" href="#/jobs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7"/></svg>All jobs</a>
     <div class="page-head job-screening-head"><div><h2>${esc(job.title)}</h2>
       <p>${[job.department, job.location, job.employment_type].filter(Boolean).map(esc).join(" &middot; ")}</p>
       <div class="job-screening-state"><span class="badge b-${closed ? "closed" : "open"}">Screening ${closed ? "Closed" : "Open"}</span>
@@ -514,19 +609,26 @@ async function viewJobDetail(view, id) {
         ${closed ? "" : '<p class="sub" id="handoff-hint">Close screening to prepare the interviewer email.</p>'}
       </div></div>
 
-    <div class="card" style="margin-bottom:20px">
-      <div class="grid-2" style="gap:24px">
-        <div><p class="section-title">Required skills</p>${(job.required_skills || []).map((s) => `<span class="pill">${esc(s)}</span>`).join("")}
-          ${job.description ? `<p class="section-title" style="margin-top:10px">Description</p><p style="margin:0;color:var(--ink-2)">${esc(job.description)}</p>` : ""}</div>
-        <div><p class="section-title">Qualifications &amp; weights</p>
-          <p style="margin:0 0 8px"><b>${job.min_education === "Any" ? "No minimum education" : esc(job.min_education) + " or higher"}</b> &middot; <b>${Number(job.min_experience_years)}</b> year(s) ${job.relevant_terms?.length ? "experience with configured roles" : "total experience"}</p>
-          <p>${job.accepted_fields?.length ? `<b>Accepted fields:</b> ${job.accepted_fields.map(esc).join(", ")}<br>` : ""}
-            ${job.relevant_terms?.length ? `<b>Relevant roles:</b> ${job.relevant_terms.map(esc).join(", ")}<br>` : ""}
-            ${job.credential_name ? `<b>Manual credential check:</b> ${esc(job.credential_name)}<br>` : ""}
-            ${job.portfolio_mode !== "off" ? `<b>Portfolio:</b> ${esc(job.portfolio_mode)}<br>` : ""}
-            <b>Ranking:</b> Hybrid</p>
-          <div class="mini-scores"><span>Skills ${job.weight_skills}%</span><span>Education ${job.weight_education}%</span><span>Experience ${job.weight_experience}%</span></div></div>
-      </div></div>
+    <div class="job-criteria">
+      <section class="card"><h3>Required skills</h3>
+        <div class="skill-tags">${(job.required_skills || []).map((skill) => `<span class="pill">${esc(skill)}</span>`).join("")}</div>
+        ${job.description ? `<div class="job-description"><h4>Description</h4><p>${esc(job.description)}</p></div>` : ""}
+      </section>
+      <section class="card"><h3>Qualifications &amp; weights</h3>
+        <dl class="criteria-list">
+          <div><dt>Education</dt><dd>${job.min_education === "Any" ? "Any level" : esc(job.min_education) + " or higher"}</dd></div>
+          <div><dt>Experience</dt><dd>${Number(job.min_experience_years)} year(s) ${job.relevant_terms?.length ? "in relevant roles" : "total"}</dd></div>
+          ${job.accepted_fields?.length ? `<div><dt>Accepted fields</dt><dd>${job.accepted_fields.map(esc).join(", ")}</dd></div>` : ""}
+          ${job.relevant_terms?.length ? `<div><dt>Relevant roles</dt><dd>${job.relevant_terms.map(esc).join(", ")}</dd></div>` : ""}
+          ${job.credential_name ? `<div><dt>Manual credential check</dt><dd>${esc(job.credential_name)}</dd></div>` : ""}
+          ${job.portfolio_mode !== "off" ? `<div><dt>Portfolio</dt><dd>${esc(cap(job.portfolio_mode))}</dd></div>` : ""}
+          <div><dt>Ranking</dt><dd>${Number(job.model_weight) > 0 ? aiCaption("Hybrid") : "Recruiter-weighted"}</dd></div>
+        </dl>
+        <div class="weight-tiles">${[["Skills", job.weight_skills], ["Education", job.weight_education], ["Experience", job.weight_experience]].map(([label, weight]) =>
+          `<div><span>${label}</span><b>${Number(weight)}%</b></div>`).join("")}</div>
+        ${Number(job.model_weight) > 0 ? datasetSources() : ""}
+      </section>
+    </div>
 
     <div class="card" style="margin-bottom:20px"><h3>Upload resumes (PDF)</h3>
       ${job.status === "open" ? `
@@ -543,7 +645,7 @@ async function viewJobDetail(view, id) {
     <div class="card"><div class="card-head"><h3>Ranked applicants <span class="muted" id="count-label"></span></h3></div>
       <div class="toolbar no-print">
         <input type="search" id="f-search" placeholder="Search name, email or skill">
-        <select id="f-rec"><option value="">All matches</option><option>Strong Match</option><option>Good Match</option><option>Possible Match</option><option>Weak Match</option></select>
+        <select id="f-rec"><option value="">All matches</option><option>Strong Match</option><option>Possible Match</option><option>Weak Match</option></select>
         <select id="f-status"><option value="">All decisions</option>${[...STATUSES, ...Object.keys(HISTORICAL).filter((key) => list.some((applicant) => applicant.status === key))].map((s) => `<option value="${s}">${esc(decisionLabel(s))}</option>`).join("")}</select>
         <label class="flag-toggle"><input type="checkbox" id="f-flag"><span class="flag-switch" aria-hidden="true"></span><span>Flagged only</span></label></div>
       <div id="applicant-table"></div></div>`;
@@ -612,37 +714,63 @@ async function viewJobDetail(view, id) {
   drawUsageHint(view);
   const input = $("#file-input", view), listEl = $("#file-list", view), screenBtn = $("#screen-btn", view), clearBtn = $("#clear-files", view);
   const drawFiles = () => {
-    listEl.innerHTML = files.map((f, i) => `<li><span>${esc(f.name)} <span class="muted">(${(f.size / 1024).toFixed(0)} KB)</span></span><button class="btn btn-sm" data-rm="${i}">Remove</button></li>`).join("");
+    listEl.innerHTML = files.map((f, i) => `<li><span>${esc(f.name)} <span class="muted">(${(f.size / 1024).toFixed(0)} KB)</span></span><button class="btn btn-sm" data-rm="${i}" ${uploading ? "disabled" : ""}>Remove</button></li>`).join("");
     $$("[data-rm]", listEl).forEach((b) => b.addEventListener("click", () => { files.splice(+b.dataset.rm, 1); drawFiles(); }));
-    screenBtn.disabled = !files.length; clearBtn.classList.toggle("hidden", !files.length);
+    screenBtn.disabled = uploading || !files.length;
+    clearBtn.disabled = uploading;
+    clearBtn.classList.toggle("hidden", !files.length);
   };
   const addFiles = (fl) => {
+    if (uploading) return;
     let skipped = 0;
     [...fl].forEach((f) => { if (/\.pdf$/i.test(f.name) && f.size <= 10 * 1024 * 1024 && files.length < maxFiles()) files.push(f); else skipped++; });
     if (skipped) toast(`${skipped} file(s) skipped (only PDFs up to 10 MB, max ${maxFiles()} files on your plan).`, "error");
     drawFiles();
   };
-  dz.onclick = () => input.click();
+  dz.onclick = () => { if (!uploading) input.click(); };
   input.onchange = () => { addFiles(input.files); input.value = ""; };
   dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("drag"); };
   dz.ondragleave = () => dz.classList.remove("drag");
   dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("drag"); addFiles(e.dataTransfer.files); };
-  clearBtn.onclick = () => { files = []; drawFiles(); };
+  clearBtn.onclick = () => { if (!uploading) { files = []; drawFiles(); } };
 
   screenBtn.onclick = async () => {
-    const status = $("#upload-status", view), n = files.length;
-    const form = new FormData(); files.forEach((f) => form.append("files", f));
-    screenBtn.disabled = true; clearBtn.classList.add("hidden");
-    status.innerHTML = `<div class="processing"><span class="spinner dark"></span><div>Screening ${n} resume${n > 1 ? "s" : ""}. Keep this page open.</div></div>`;
+    if (uploading || !files.length) return;
+    const status = $("#upload-status", view), total = files.length;
+    const results = [];
+    let error;
+    uploading = true;
+    drawFiles();
     try {
-      const { results } = await api(`/jobs/${id}/upload`, { method: "POST", form });
-      const okCount = results.filter((r) => r.ok).length;
-      status.innerHTML = `<div style="margin-top:14px"><b>${okCount} of ${results.length} resume(s) screened.</b>
-        ${results.map((r) => r.ok
+      for (const group of uploadRequests(files)) {
+        if (!status.isConnected) return;
+        status.innerHTML = loading(`Screening résumés · ${results.length} of ${total} processed`);
+        const form = new FormData();
+        group.forEach((file) => form.append("files", file));
+        const response = await api(`/jobs/${id}/upload`, {method: "POST", form});
+        results.push(...response.results);
+      }
+    } catch (cause) {
+      error = cause;
+    } finally {
+      files = files.slice(results.length);
+      uploading = false;
+      drawFiles();
+    }
+    if (!status.isConnected) return;
+    const okCount = results.filter((item) => item.ok).length;
+    status.innerHTML = `<div class="upload-results" role="status"><b>${okCount} of ${total} résumés screened.</b>
+      ${error ? `<p class="notice">${esc(error.message)} ${files.length} file(s) still selected.${error.status === 402 ? ' <a href="#/billing"><b>View plans</b></a>' : ""}</p>` : ""}
+      ${results.map((r) => r.ok
           ? `<div class="result-row"><span class="result-ok">&#10003; ${esc(r.file)} &rarr; ${esc(r.name || "Unnamed")}</span><span>${recBadge(r.recommendation)} <b>${num(r.total_score)}</b>${r.resume_partial ? " · Resume partially read" : ""}${r.review_pending ? " · Needs review" : ""}${r.flags ? ` <span class="badge sev-medium">${r.flags} flag${r.flags > 1 ? "s" : ""}</span>` : ""}</span></div>`
           : `<div class="result-row"><span class="result-fail">&#10007; ${esc(r.file)}</span><span class="result-fail">${esc(r.error)}</span></div>`).join("")}</div>`;
-      files = []; drawFiles(); await reload(); await loadPlan(); drawUsageHint(view);
-    } catch (e) { status.innerHTML = `<div class="notice" style="margin-top:14px">${esc(e.message)}${e.status === 402 ? ' <a href="#/billing"><b>View plans</b></a>' : ""}</div>`; screenBtn.disabled = false; clearBtn.classList.remove("hidden"); }
+    try {
+      if (okCount) await reload();
+      await loadPlan();
+      if (status.isConnected) drawUsageHint(view);
+    } catch (cause) {
+      if (status.isConnected) toast(cause.message, "error");
+    }
   };
 }
 
@@ -666,7 +794,7 @@ function reviewForm(applicant, job, suggestions) {
     <summary>Review evidence and portfolio</summary>
     <form id="app-review" class="form">
       ${suggestions.length ? `<div><p class="section-title">Possible spelling in the résumé</p>
-        ${suggestions.map((item) => `<div class="result-row"><span>${esc(item.typed)} → <b>${esc(item.suggested)}</b><br><small>${esc(item.excerpt)}</small></span>
+        ${suggestions.map((item) => `<div class="result-row"><span>${bulbIcon}${esc(item.typed)} → <b>${esc(item.suggested)}</b><br><small>${esc(item.excerpt)}</small></span>
         <button type="button" class="btn btn-sm" data-confirm-skill="${esc(item.suggested)}">Add to reviewed skills</button></div>`).join("")}</div>` : ""}
       <label>Confirmed skills (comma separated)<input name="skills" value="${esc((applicant.skills || []).join(", "))}"></label>
       <label class="check"><input type="checkbox" name="confirm_skills" ${review.skills ? "checked" : ""}> Use this list as reviewed. A removed skill will no longer be matched from text.</label>
@@ -695,8 +823,15 @@ function reviewForm(applicant, job, suggestions) {
 // ====================================================== applicant detail
 async function applicantModal(id, onChange) {
   const root = openModal({ title: "Applicant details", body: loading(), wide: true });
+  const modal = $(".modal", root);
+  modal.classList.add("applicant-modal");
   let data;
-  try { data = await api(`/applicants/${id}`); } catch (e) { $(".modal-body", root).innerHTML = emptyState("Could not load applicant", e.message); return; }
+  try { data = await api(`/applicants/${id}`); }
+  catch (e) {
+    if (modal.isConnected) $(".modal-body", modal).innerHTML = emptyState("Could not load applicant", e.message);
+    return;
+  }
+  if (!modal.isConnected) return;
   const { applicant: a, result: r, anomalies: flags, job } = data;
   const closed = job.status === "closed";
   const cls = r ? scoreClass(r.total_score) : "weak";
@@ -705,7 +840,7 @@ async function applicantModal(id, onChange) {
 
   $(".modal-head h3", root).textContent = a.full_name || "Unnamed applicant";
   $(".modal-body", root).innerHTML = `
-    <div class="detail-top">
+    <section class="applicant-overview" aria-label="Screening overview"><div class="detail-top">
       <div class="ring"><svg viewBox="0 0 140 140"><circle class="bg" cx="70" cy="70" r="60"/><circle class="fg" cx="70" cy="70" r="60" stroke="${RING_COLORS[cls]}" stroke-dasharray="${dash} 377"/></svg>
         <div class="num"><div>${r ? num(r.total_score) : "-"}<small>score</small></div></div></div>
       <div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">${r ? recBadge(r.recommendation) : ""}<span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span></div>
@@ -714,40 +849,53 @@ async function applicantModal(id, onChange) {
           `<div><div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px"><span>${l} <span class="muted">(${w}%)</span></span><span>${num(v)}</span></div><div class="bar ${scoreClass(v)}" style="margin-top:6px"><i style="width:${v}%"></i></div></div>`).join("")}</div>` : ""}</div>
     </div>
 
-    ${a.resume_partial ? '<div class="notice">Resume partially read. A page was unreadable or the document exceeded the extraction limit. Review the original PDF.</div>' : ""}
-    ${r ? `<p class="mini-scores"><span>Recruiter-weighted: ${num(r.baseline_score)}</span><span>Random Forest: ${r.model_score == null ? "Off for this job" : num(r.model_score)}</span>
+    ${r ? `<p class="mini-scores"><span>Recruiter-weighted: ${num(r.baseline_score)}</span><span>${aiCaption("Random Forest")}: ${r.model_score == null ? "Off for this job" : num(r.model_score)}</span>
       ${r.review_pending ? '<span class="badge sev-medium">Required evidence needs review</span>' : ""}</p>`
       : '<div class="notice">Recalculate to obtain a score with the current model.</div>'}
-    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">${hasAi() ? "Scoring summary" : "Basic summary"}</p><p style="margin:0">${esc(r.ai_summary)}</p>${hasAi() ? "" : '<p class="upsell">Detailed model score breakdowns are included in the Pro and Business plans. <a href="#/billing">View plans</a></p>'}</div>` : ""}
+    </section>
+    ${a.resume_partial ? '<div class="notice">Resume partially read. A page was unreadable or the document exceeded the extraction limit. Review the original PDF.</div>' : ""}
+    <section class="applicant-panel applicant-decision">
+      <h4>Review decision</h4>
+      ${screeningDecision(a, r?.interview_guidance, closed)}
+      ${a.legacy_screening_status && a.legacy_screening_status !== a.status ? `<p class="sub">Previous decision: ${esc(decisionLabel(a.legacy_screening_status))}</p>` : ""}
+    </section>
+    ${r && r.ai_summary ? `<div class="ai-box"><p class="section-title">${aiCaption("Scoring summary")}</p><p style="margin:0">${esc(r.ai_summary)}</p>${r.model_score != null ? datasetSources() : ""}</div>` : ""}
 
     <div class="detail-sections">
-      <div>
-        <p class="section-title">Contact</p>
-        <p style="margin:0 0 20px">${esc(a.email || "No email")}<br>${esc(a.phone || "No phone")}<br>${esc(a.location || "")}</p>
+      <section class="applicant-panel">
+        <h4>Contact</h4>
+        <dl class="applicant-contact"><dt>Email</dt><dd>${esc(a.email || "No email")}</dd>
+          <dt>Phone</dt><dd>${esc(a.phone || "No phone")}</dd>
+          ${a.location ? `<dt>Location</dt><dd>${esc(a.location)}</dd>` : ""}</dl>
+        ${portfolioAnchor(a.portfolio_url, "View portfolio")}
+      </section>
+      <section class="applicant-panel">
+        <h4>Skills</h4>
         ${r ? `<p class="section-title">Matched skills</p><div style="margin-bottom:14px">${(r.matched_skills || []).map((s) => `<span class="pill ok">${esc(s)}</span>`).join("") || '<span class="muted">None</span>'}</div>
         <p class="section-title">Skills not confirmed</p><div style="margin-bottom:14px">${(r.missing_skills || []).map((s) => `<span class="pill miss">${esc(s)}</span>`).join("") || '<span class="muted">None - all required skills found</span>'}</div>` : ""}
         <p class="section-title">All extracted skills</p><div>${(a.skills || []).map((s) => `<span class="pill">${esc(s)}</span>`).join("") || '<span class="muted">None found</span>'}</div>
-      </div>
-      <div>
-        ${r && ((r.strengths || []).length || (r.concerns || []).length) ? `
-          <p class="section-title">Strengths</p><ul class="list-clean" style="margin-bottom:16px">${(r.strengths || []).map((s) => `<li>${esc(s)}</li>`).join("") || "<li class='muted'>None noted</li>"}</ul>
-          <p class="section-title">Concerns</p><ul class="list-clean" style="margin-bottom:16px">${(r.concerns || []).map((s) => `<li>${esc(s)}</li>`).join("") || "<li class='muted'>None noted</li>"}</ul>` : ""}
+      </section>
+      <section class="applicant-panel">
+        <h4>Professional background</h4>
         <p class="section-title">Education</p>
-        <div class="timeline" style="margin-bottom:16px">${edu.map((e) => `<div><b>${esc(e.degree || "Degree not stated")}</b><span>${[e.school, e.field, e.year].filter(Boolean).map(esc).join(" &middot; ")}</span></div>`).join("") || '<span class="muted">No education found</span>'}</div>
+        <div class="timeline">${edu.map((e) => `<div><b>${esc(e.degree || "Degree not stated")}</b><span>${[e.school, e.field, e.year].filter(Boolean).map(esc).join(" &middot; ")}</span></div>`).join("") || '<span class="muted">No education found</span>'}</div>
         <p class="section-title">Experience &middot; ${Number(a.total_experience_years)} yrs total</p>
         <div class="timeline">${exp.map((e) => `<div><b>${esc(e.title || "Role not stated")}</b><span>${[e.company, [e.start, e.end].filter(Boolean).join(" - ")].filter(Boolean).map(esc).join(" &middot; ")}</span></div>`).join("") || '<span class="muted">No work experience found</span>'}</div>
-      </div>
+      </section>
+      ${r ? `<section class="applicant-panel">
+        <h4>Strengths &amp; concerns</h4>
+        ${((r.strengths || []).length || (r.concerns || []).length) ? `
+          <p class="section-title">Strengths</p><ul class="list-clean" style="margin-bottom:16px">${(r.strengths || []).map((s) => `<li>${esc(s)}</li>`).join("") || "<li class='muted'>None noted</li>"}</ul>
+          <p class="section-title">Concerns</p><ul class="list-clean" style="margin-bottom:16px">${(r.concerns || []).map((s) => `<li>${esc(s)}</li>`).join("") || "<li class='muted'>None noted</li>"}</ul>` : '<p class="muted">No strengths or concerns recorded.</p>'}
+      </section>` : ""}
     </div>
 
-    ${screeningDecision(a, r?.interview_guidance, closed)}
-    ${a.legacy_screening_status && a.legacy_screening_status !== a.status ? `<p class="sub">Previous decision: ${esc(decisionLabel(a.legacy_screening_status))}</p>` : ""}
     ${r?.qualification_checks?.length ? renderEvidence("Qualification checks", r.qualification_checks) : ""}
     ${r?.evidence?.length ? renderEvidence("Résumé evidence for skills", r.evidence) : ""}
-    ${portfolioAnchor(a.portfolio_url, "View portfolio")}
     ${closed ? '<p class="sub">Reopen screening to update evidence or change a decision.</p>' : reviewForm(a, job, r?.interview_guidance?.typo_suggestions || [])}
-    <div style="margin-top:22px"><p class="section-title">Anomaly detection (${flags.filter((f) => f.type !== "system").length})</p>
+    <section class="applicant-panel"><h4>Anomaly detection <small>${flags.filter((f) => f.type !== "system").length}</small></h4>
       ${flags.length ? flags.map((f) => `<div class="flag">${sevBadge(f.severity)}<div><b style="font-size:12px;color:var(--muted);text-transform:uppercase">${f.type === "system" ? "System" : esc(typeLabel(f.type))}</b><div>${esc(f.message)}</div></div></div>`).join("")
-        : '<div class="notice" style="background:var(--green-soft);color:var(--green)">No missing, duplicate or inconsistent information detected.</div>'}</div>
+        : '<div class="notice" style="background:var(--green-soft);color:var(--green)">No missing, duplicate or inconsistent information detected.</div>'}</section>
     <p class="report-note">Scores and recommendations are AI-assisted estimates to support your review. They do not replace your judgment, and the final hiring decision is yours.</p>`;
 
   $(".modal", root).insertAdjacentHTML("beforeend", `<div class="modal-foot">
@@ -822,7 +970,7 @@ async function viewAnomalies(view) {
   const draw = () => {
     const t = $("#a-type", view).value, s = $("#a-sev", view).value;
     const rows = anomalies.filter((a) => (!t || a.type === t) && (!s || a.severity === s));
-    $("#a-table", view).innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Severity</th><th>Type</th><th>Applicant</th><th>Job</th><th>AI Detected</th></tr></thead><tbody>
+    $("#a-table", view).innerHTML = rows.length ? `<div class="table-wrap"><table class="anomaly-table"><thead><tr><th>Severity</th><th>Type</th><th>Applicant</th><th>Job</th><th>${aiCaption("AI Detected")}</th></tr></thead><tbody>
       ${rows.map((a) => `<tr class="clickable" data-applicant="${a.applicant_id}"><td>${sevBadge(a.severity)}</td><td class="nowrap">${esc(typeLabel(a.type))}</td><td class="name">${esc(a.full_name || "Unnamed")}</td><td>${esc(a.job_title)}</td><td>${esc(a.message)}</td></tr>`).join("")}</tbody></table></div>`
       : emptyState("No flags found", anomalies.length ? "Nothing matches this filter." : "Great news: no problems detected in your screened resumes.");
     $$("[data-applicant]", view).forEach((el) => el.addEventListener("click", () => applicantModal(el.dataset.applicant, route)));
@@ -832,17 +980,19 @@ async function viewAnomalies(view) {
 
 // ================================================================ reports
 async function viewReports(view, jobId) {
-  const { jobs } = await api("/jobs");
+  const [{ jobs }, report] = await Promise.all([
+    api("/jobs"),
+    jobId ? api(`/reports/job/${jobId}`) : null,
+  ]);
   view.innerHTML = `
     <div class="page-head"><div><h2>Reports &amp; Evaluation</h2><p>Screening results, rankings, compatibility scores and AI recommendations per job.</p></div>
-      <div class="actions no-print"><select id="r-job" style="min-width:240px"><option value="">Select a job...</option>${jobs.map((j) => `<option value="${j.id}" ${String(j.id) === String(jobId) ? "selected" : ""}>${esc(j.title)} (${j.applicant_count})</option>`).join("")}</select></div></div>
-    <div id="report-body">${jobId ? loading("Building report...") : `<div class="card">${emptyState("Choose a job", jobs.length ? "Select a job above to see its screening report." : "Create a job and screen some resumes first.")}</div>`}</div>`;
+      <div class="actions no-print"><select id="r-job"><option value="">Select a job...</option>${jobs.map((j) => `<option value="${j.id}" ${String(j.id) === String(jobId) ? "selected" : ""}>${esc(j.title)} (${j.applicant_count})</option>`).join("")}</select></div></div>
+    <div id="report-body">${report ? "" : `<div class="card">${emptyState("Choose a job", jobs.length ? "Select a job above to see its screening report." : "Create a job and screen some resumes first.")}</div>`}</div>`;
   $("#r-job", view).onchange = (e) => { location.hash = e.target.value ? "#/reports/" + e.target.value : "#/reports"; };
-  if (!jobId) return;
+  if (!report) return;
 
-  const rep = await api(`/reports/job/${jobId}`);
-  const { job, summary: s, applicants: ap } = rep;
-  const recs = [["Strong Match", "b-strong"], ["Good Match", "b-good"], ["Possible Match", "b-possible"], ["Weak Match", "b-weak"]];
+  const { job, summary: s, applicants: ap } = report;
+  const recs = [["Strong Match", "b-strong"], ["Possible Match", "b-possible"], ["Weak Match", "b-weak"]];
   $("#report-body", view).innerHTML = `
     <div class="stack">
       <div class="card"><div class="card-head"><div><h3>${esc(job.title)} - screening summary</h3>${job.status === "closed" ? `<p class="sub">${esc(closeDate(job))}</p>` : ""}</div>
@@ -862,10 +1012,10 @@ async function viewReports(view, jobId) {
           <span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span>
           <button class="btn btn-sm no-print" data-applicant="${a.id}">View details</button></div>
           <div class="report-scores"><p class="decision-caption">Overall score</p>${scoreCell(a.total_score)}${scoreBreakdown(a)}</div>
-          <div class="report-guidance"><p class="decision-caption">AI Recommendation</p>${recommendationCard(a.interview_guidance)}</div>
+          <div class="report-guidance"><p class="decision-caption">${aiCaption("AI Recommendation")}</p>${recommendationCard(a.interview_guidance)}</div>
         </article>`).join("")}</div>`
           : emptyState("No applicants yet", "Upload resumes on the job page to generate rankings.")}
-        <p class="report-note">Generated ${new Date().toLocaleString()}. Ranking method: 50% model estimate and 50% recruiter-weighted baseline. Criteria: skills ${job.weight_skills}%, education ${job.weight_education}%, experience ${job.weight_experience}%. Model-based recommendations support, but never replace, the recruiter's decision.</p></div>
+        <p class="report-note">Generated ${new Date().toLocaleString()}. Ranking method: ${Number(job.model_weight)}% model estimate and ${100 - Number(job.model_weight)}% recruiter-weighted baseline. Criteria: skills ${job.weight_skills}%, education ${job.weight_education}%, experience ${job.weight_experience}%. Model-based recommendations support the recruiter’s decision.</p>${Number(job.model_weight) > 0 ? datasetSources() : ""}</div>
     </div>`;
   $("#r-print", view).onclick = () => window.print();
   $("#r-csv", view).onclick = () => downloadFile(`/reports/job/${jobId}/csv`, `screening_${job.title.replace(/\W+/g, "_")}.csv`).catch((e) => toast(e.message, "error"));
@@ -877,7 +1027,7 @@ async function viewReports(view, jobId) {
 // Companies (recruiters / HR) pay for volume, automation and deeper AI insight. Applicants never pay.
 // Checkout is a DEMO: no card is collected and no money moves.
 const maxFiles = () => (state.sub && state.sub.spec.files_per_upload) || 5;
-const hasAi = () => !state.sub || state.sub.spec.ai_insights;
+const formatCount = (n) => Number(n).toLocaleString();
 const peso = (n) => (Number(n) === 0 ? "Free" : "₱" + Number(n).toLocaleString());
 const PLAN_ORDER = ["free", "pro", "business"];
 
@@ -899,26 +1049,30 @@ function drawUsageHint(scope) {
   const { spec, usage } = state.sub;
   el.innerHTML = spec.resumes_per_month === null
     ? `${esc(spec.name)} plan: unlimited resumes this month.`
-    : `${esc(spec.name)} plan: <b>${usage.resumes_this_month}</b> of ${spec.resumes_per_month} resumes used this month. <a href="#/billing">Plans</a>`;
+    : `${esc(spec.name)} plan: <b>${formatCount(usage.resumes_this_month)}</b> of ${formatCount(spec.resumes_per_month)} resumes used this month. <a href="#/billing">Plans</a>`;
 }
 function planFeatures(p) {
-  const lim = (v, unit) => (v === null ? `Unlimited ${unit}` : `${v} ${unit}`);
+  const lim = (v, unit) => v === null ? `Unlimited ${unit}` : `${formatCount(v)} ${unit}`;
   return [
-    [lim(p.resumes_per_month, "resumes per month"), true],
-    [lim(p.max_jobs, "job postings"), true],
-    [`Batch upload of up to ${p.files_per_upload} resumes`, true],
+    [lim(p.resumes_per_month, "résumés screened per month"), true],
+    ["Unlimited job postings", true],
+    [`Batch upload of up to ${p.files_per_upload} résumés`, true],
     ["Weighted scoring, ranking and anomaly flags", true],
     ["Detailed model score breakdown for each applicant", p.ai_insights],
-    ["CSV export of screening results", p.csv_export],
+    ["CSV export of screening results", true],
+    ["Email interviewer", true],
   ];
 }
-function usageRow(label, used, limit) {
-  if (limit === null) return `<div class="usage-unlimited"><span>${esc(label)}</span>
-    <div><strong>${num(used)}</strong><span class="badge b-good">Unlimited</span></div></div>`;
-  const pct = Math.min(100, (used / limit) * 100);
-  const cls = pct >= 100 ? "weak" : pct >= 80 ? "possible" : "";
-  return `<div><div class="usage-row"><span>${esc(label)}</span><span>${used} / ${limit}</span></div>
-    <div class="bar ${cls}"><i style="width:${pct}%"></i></div></div>`;
+function usageRow(used, limit) {
+  const pct = limit === null ? 0 : Math.min(100, (used / limit) * 100);
+  const tone = pct >= 100 ? "weak" : pct >= 80 ? "possible" : "";
+  return `<div class="usage-meter">
+    <div class="usage-row"><span>Résumés screened this month</span>
+      <span><strong>${formatCount(used)}</strong>${limit === null ? ' <small>Unlimited</small>' : ` / ${formatCount(limit)}`}</span></div>
+    ${limit === null ? "" : `<div class="bar ${tone}" role="progressbar" aria-label="Monthly screening quota used"
+      aria-valuemin="0" aria-valuemax="${limit}" aria-valuenow="${Math.min(used, limit)}"><i style="width:${pct}%"></i></div>
+      <small>${formatCount(Math.max(0, limit - used))} remaining this month</small>`}
+  </div>`;
 }
 
 async function viewBilling(view) {
@@ -930,18 +1084,19 @@ async function viewBilling(view) {
     ${state.welcome ? `<div class="card welcome"><h3>Welcome to HirePoint AI, ${esc((state.user.full_name || "").split(" ")[0])}!</h3>
       <p style="margin:6px 0 14px">Choose a plan to get started. You can begin on Free and upgrade whenever you need more.</p>
       <button class="btn btn-primary" id="welcome-skip">Continue with Free</button></div>` : ""}
-    <div class="page-head"><div><h2>Plans &amp; Billing</h2>
-      <p>HirePoint AI is billed to companies only.</p></div></div>
-    <div class="card"><h3>Your plan: ${esc(s.spec.name)}</h3>
-      <p class="muted" style="margin:4px 0 0">Usage resets at the start of each month.</p>
-      <div class="usage-grid">
-        ${usageRow("Resumes screened this month", s.usage.resumes_this_month, s.spec.resumes_per_month)}
-        ${usageRow("Job postings", s.usage.jobs, s.spec.max_jobs)}
-      </div></div>
+    <section class="billing-overview">
+      <div class="billing-lead"><h2>Plans &amp; Billing</h2><p>Choose how many résumés your team screens each month.</p>
+        <div class="demo-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>Demo checkout · No payment details required</div>
+      </div>
+      <div class="billing-usage"><h3>Your plan <span>${esc(s.spec.name)}</span></h3>
+        <p>Usage resets at the start of each month.</p>
+        ${usageRow(s.usage.resumes_this_month, s.spec.resumes_per_month)}
+      </div>
+    </section>
     <div class="plans-grid">
       ${s.plans.map((p) => {
         const isCur = p.key === cur, up = PLAN_ORDER.indexOf(p.key) > PLAN_ORDER.indexOf(cur);
-        return `<div class="plan-card ${isCur ? "current" : ""}">
+        return `<div class="plan-card tier-${p.key} ${isCur ? "current" : ""}">
           ${isCur ? '<span class="tag">Current plan</span>' : ""}
           <h3>${esc(p.name)}</h3>
           <div class="price">${p.price_php === 0 ? "₱0" : peso(p.price_php)}<small> / month</small></div>
@@ -952,11 +1107,10 @@ async function viewBilling(view) {
         </div>`;
       }).join("")}
     </div>
-    <p class="report-note">Demo mode: this project simulates checkout. No card is requested and no real payment is made.</p>
     <div class="card" style="margin-top:20px"><h3>Billing history</h3>
       ${s.history.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Status</th></tr></thead><tbody>
         ${s.history.map((h) => `<tr><td>${fmtDate(h.created_at)}</td><td>${esc(cap(h.plan))}</td><td>${h.amount_php ? peso(h.amount_php) : "₱0"}</td><td><span class="badge b-new">${esc(cap(h.status))}</span></td></tr>`).join("")}
-        </tbody></table></div>` : '<p class="muted">No plan changes yet. You are on the free plan.</p>'}
+        </tbody></table></div>` : '<p class="muted">No plan changes yet.</p>'}
     </div>`;
   const skip = $("#welcome-skip", view);
   if (skip) skip.onclick = () => { state.welcome = false; location.hash = "#/dashboard"; };
