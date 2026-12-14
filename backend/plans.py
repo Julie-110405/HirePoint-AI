@@ -25,7 +25,7 @@ PLANS = {
         "name": "Pro",
         "price_php": 499,
         "tagline": "For HR teams screening every week.",
-        "resumes_per_month": 200,
+        "resumes_per_month": 50,
         "max_jobs": 10,
         "files_per_upload": 20,
         "ai_insights": True,
