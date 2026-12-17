@@ -1013,3 +1013,17 @@ td select.status-select { width: auto; padding: 5px 8px; border-radius: 8px; fon
   .applicant-modal #d-del { margin: 0; }
   .applicant-modal #app-review .result-row { flex-wrap: wrap; gap: 8px; }
 }
+
+.calculation {
+  margin-top: .4rem;
+  font-size: .78rem;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.calculation > summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 600;
+}
+.calculation p { margin: .4rem 0; }

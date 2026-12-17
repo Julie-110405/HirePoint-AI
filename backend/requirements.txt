@@ -7,3 +7,5 @@ pypdf>=4.0
 scikit-learn==1.8.0
 joblib>=1.4
 gunicorn>=22.0
+pypdfium2==5.13.0
+Pillow>=11,<13

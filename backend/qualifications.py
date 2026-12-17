@@ -107,8 +107,16 @@ def review_checks(job, applicant, field_match, field_evidence, relevant_years, r
     if job.get("portfolio_mode") in {"required", "preferred"}:
         url = safe_url(applicant.get("portfolio_url"))
         reviewed = bool(url and review.get("reviewed_portfolio") == url)
+        if not url:
+            for link in applicant.get("resume_links") or []:
+                parsed = urlsplit(safe_url(link))
+                if (parsed.hostname in {"github.com", "www.github.com", "behance.net", "www.behance.net",
+                                        "dribbble.com", "www.dribbble.com"} and parsed.path.strip("/")
+                        or re.search(r"/(?:portfolio|work-samples|showreel)(?:/|$)", parsed.path, re.I)):
+                    url = parsed.geturl()
+                    break
         checks.append({"label": "Portfolio", "required": job["portfolio_mode"] == "required",
                        "state": "Reviewed" if reviewed else "Needs review",
                        "evidence": "Reviewed by recruiter." if reviewed else
-                       "Link provided. Review pending." if url else "No portfolio link selected."})
+                       "Portfolio link found in the résumé; contents were not checked." if url else "No portfolio link detected."})
     return checks

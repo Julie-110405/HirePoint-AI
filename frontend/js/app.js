@@ -77,6 +77,27 @@ function scoreBreakdown(result) {
     ["Experience", result.experience_score]].map(([label, value]) =>
       `<div><dt>${label}</dt><dd>${value == null ? "—" : num(value) + "%"}</dd></div>`).join("")}</dl>`;
 }
+function calculationDetails(result) {
+  if (result.total_score == null) return "";
+  const c = result.interview_guidance?.calculation;
+  const shown = (value) => Number(value).toLocaleString(undefined, {maximumFractionDigits: 2});
+  const modelLine = result.model_score == null ? "" : `<p>Random Forest = ${shown(result.model_score)}. It averages its score classes using their predicted probabilities.</p>`;
+  if (!c) return `<details class="calculation"><summary>How it was calculated</summary>
+    <p>Stored weighted score: ${shown(result.baseline_score)}. ${result.model_score == null ? "" : `Stored model estimate: ${shown(result.model_score)}.`}</p>
+    <p>The calculated inputs are recorded when the résumé is next screened.</p></details>`;
+  const [skills, education, experience] = c.weights;
+  return `<details class="calculation"><summary>How it was calculated</summary>
+    <p>Skills = ${c.skill_points.length ? `(${c.skill_points.map(shown).join(" + ")}) ÷ ${c.skill_points.length}` : "no required skills"} = ${shown(result.skills_score)}.</p>
+    <p>Skill points: work duty 100, project 90, listed skill 85, missing 0. A previously confirmed skill earns 100.${c.recency_years ? ` A skill without evidence dated within ${shown(c.recency_years)} year(s) receives 85% of its points.` : ""}</p>
+    <p>Education = ${shown(result.education_score)}. Meeting the minimum earns 100. A lower level earns recorded level ÷ required level × 100.</p>
+    <p>Experience = ${c.minimum_years ? `min(1, ${shown(c.experience_years)} ÷ ${shown(c.minimum_years)}) × 100` : "100 with no minimum"}${c.senior_role && !c.senior_match ? " × 0.85 (no dated relevant senior role)" : ""} = ${shown(result.experience_score)}. ${c.uses_relevant_years ? "Uses relevant years." : "Uses total years."}</p>
+    <p>Weighted score = (${shown(result.skills_score)} × ${skills}% + ${shown(result.education_score)} × ${education}% + ${shown(result.experience_score)} × ${experience}%) = ${shown(result.baseline_score)}.</p>
+    ${modelLine}
+    <p>Overall = ${c.model_weight ? `${shown(result.baseline_score)} × ${100 - c.model_weight}% + ${shown(result.model_score)} × ${c.model_weight}%` : shown(result.baseline_score)} = ${shown(result.total_score)}.</p>
+    ${datasetSources()}
+  </details>`;
+}
+
 function resumeAction(applicant) {
   if (applicant.resume_available) return `<button type="button" class="btn btn-sm" data-resume-view="${applicant.id}">View résumé</button>`;
   if (applicant.resume_can_attach) return `<button type="button" class="btn btn-sm" data-resume-attach="${applicant.id}">Attach original PDF</button>`;
@@ -423,13 +444,16 @@ function jobModal(job, onSaved) {
         <label>Minimum education<select name="min_education">${EDU_OPTIONS.map((o) => `<option ${o === j.min_education ? "selected" : ""}>${o}</option>`).join("")}</select></label>
         <label>Minimum experience (years)<input type="number" name="min_experience_years" min="0" max="50" step="0.5" value="${Number(j.min_experience_years)}"></label>
       </div>
+      <label>Recent skill use<select name="skill_recency_years">
+        ${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<option value="${n}" ${n === Number(j.skill_recency_years || 0) ? "selected" : ""}>${n ? `Within ${n} year${n === 1 ? "" : "s"}` : "Any date"}</option>`).join("")}
+      </select></label>
       <details class="role-criteria" ${j.accepted_fields?.length || j.relevant_terms?.length || j.credential_name || (j.portfolio_mode && j.portfolio_mode !== "off") ? "open" : ""}>
         <summary>Role-specific qualifications</summary>
         <div class="grid-2">
           <div class="qualification-setting"><label>Degree check<select name="field_required">${qualificationOptions(j.accepted_fields?.length, j.field_required)}</select></label><label>Accepted degrees or fields<input name="accepted_fields" maxlength="600" value="${esc((j.accepted_fields || []).join(", "))}" placeholder="e.g. Nursing, BSN">
             <small class="muted">Separate accepted alternatives with commas.</small></label></div>
           <div class="qualification-setting"><label>Relevant experience check<select name="experience_required">${qualificationOptions(j.relevant_terms?.length, j.experience_required)}</select></label><label>Relevant role terms<input name="relevant_terms" maxlength="600" value="${esc((j.relevant_terms || []).join(", "))}" placeholder="e.g. staff nurse, registered nurse">
-            <small class="muted">Matches dated job titles. Set a minimum above 0 years.</small></label></div>
+            <small class="muted">Matches dated roles and duties. Set a minimum above 0 years.</small></label></div>
           <div class="qualification-setting"><label>Credential check<select name="credential_required">${qualificationOptions(j.credential_name, j.credential_required)}</select></label><label>License or certification<input name="credential_name" maxlength="120" value="${esc(j.credential_name || "")}" placeholder="Name to verify manually"></label></div>
           <label>Portfolio or work sample<select name="portfolio_mode">${[["off", "Not Needed"], ["preferred", "Preferred"], ["required", "Required"]].map(([value, label]) => `<option value="${value}" ${value === j.portfolio_mode ? "selected" : ""}>${label}</option>`).join("")}</select></label>
         </div></details>
@@ -495,7 +519,7 @@ function jobModal(job, onSaved) {
       body[field] = field === "credential_name" ? value : value.split(",").map((term) => term.trim()).filter(Boolean);
       body[mode] = body[mode] === "true";
     });
-    ["min_experience_years", "weight_skills", "weight_education", "weight_experience"].forEach((k) => { body[k] = Number(body[k]); });
+    ["min_experience_years", "skill_recency_years", "weight_skills", "weight_education", "weight_experience"].forEach((k) => { body[k] = Number(body[k]); });
     const btn = $("#job-save", root); btn.disabled = true;
     try {
       const spellBox = $("#skill-suggestions", root);
@@ -617,16 +641,19 @@ async function viewJobDetail(view, id) {
       <section class="card"><h3>Qualifications &amp; weights</h3>
         <dl class="criteria-list">
           <div><dt>Education</dt><dd>${job.min_education === "Any" ? "Any level" : esc(job.min_education) + " or higher"}</dd></div>
-          <div><dt>Experience</dt><dd>${Number(job.min_experience_years)} year(s) ${job.relevant_terms?.length ? "in relevant roles" : "total"}</dd></div>
+          <div><dt>Experience</dt><dd>${Number(job.min_experience_years)} year(s)</dd></div>
           ${job.accepted_fields?.length ? `<div><dt>Accepted fields</dt><dd>${job.accepted_fields.map(esc).join(", ")}</dd></div>` : ""}
           ${job.relevant_terms?.length ? `<div><dt>Relevant roles</dt><dd>${job.relevant_terms.map(esc).join(", ")}</dd></div>` : ""}
           ${job.credential_name ? `<div><dt>Manual credential check</dt><dd>${esc(job.credential_name)}</dd></div>` : ""}
           ${job.portfolio_mode !== "off" ? `<div><dt>Portfolio</dt><dd>${esc(cap(job.portfolio_mode))}</dd></div>` : ""}
+          ${job.skill_recency_years ? `<div><dt>Recent skill use</dt><dd>Within ${Number(job.skill_recency_years)} year(s)</dd></div>` : ""}
           <div><dt>Ranking</dt><dd>${Number(job.model_weight) > 0 ? aiCaption("Hybrid") : "Recruiter-weighted"}</dd></div>
         </dl>
         <div class="weight-tiles">${[["Skills", job.weight_skills], ["Education", job.weight_education], ["Experience", job.weight_experience]].map(([label, weight]) =>
           `<div><span>${label}</span><b>${Number(weight)}%</b></div>`).join("")}</div>
-        ${Number(job.model_weight) > 0 ? datasetSources() : ""}
+        <details class="calculation"><summary>How ranking works</summary>
+          <p>Weighted score = skills × skills weight + education × education weight + experience × experience weight. Hybrid blends the weighted score with a Random Forest estimate. Scores of 80+ qualify as Strong Match, 50–below 80 as Possible Match, and below 50 as Weak Match. Incomplete scans stay pending.</p>${datasetSources()}
+        </details>
       </section>
     </div>
 
@@ -656,16 +683,15 @@ async function viewJobDetail(view, id) {
     const rows = list.filter((a) =>
       (!q || [a.full_name, a.email, ...(a.skills || [])].join(" ").toLowerCase().includes(q)) &&
       (!rec || a.recommendation === rec) && (!st || a.status === st) && (!fl || Number(a.anomaly_count) > 0));
-    $("#ranking-notice", view).innerHTML = list.some((applicant) => applicant.total_score == null || !applicant.interview_guidance)
+    $("#ranking-notice", view).innerHTML = list.some((applicant) => !applicant.resume_partial && !applicant.interview_guidance)
       ? '<div class="notice" style="margin-bottom:14px">Some scores need recalculation. Select <b>Recalculate scores</b> to include them in the ranking.</div>' : "";
     $("#count-label", view).textContent = `(${rows.length}${rows.length !== list.length ? " of " + list.length : ""})`;
     $("#applicant-table", view).innerHTML = rows.length ? `<div class="table-wrap screening-wrap"><table class="screening-table"><colgroup><col class="col-rank"><col class="col-applicant"><col class="col-overall"><col class="col-breakdown"><col class="col-flags"><col class="col-decision"><col class="col-actions"></colgroup><thead><tr><th>#</th><th>Applicant</th><th>Overall</th><th>Score breakdown</th><th>Flags</th><th>Screening decision</th><th>Actions</th></tr></thead><tbody>
       ${rows.map((a) => `<tr>
         <td data-label="Rank"><div class="rank ${a.rank && a.rank <= 3 ? "r" + a.rank : ""}">${a.rank ?? "-"}</div></td>
         <td data-label="Applicant"><div class="name">${esc(a.full_name || "Unnamed applicant")}</div><div class="sub">${esc(a.email || "no email")}</div></td>
-        <td data-label="Overall">${scoreCell(a.total_score)}${recBadge(a.recommendation)}
-          ${a.resume_partial ? '<div class="sub">Partially read</div>' : ""}</td>
-        <td data-label="Scores">${scoreBreakdown(a)}</td>
+        <td data-label="Overall">${a.resume_partial && a.total_score == null ? '<span class="badge b-possible">Incomplete scan</span>' : scoreCell(a.total_score) + recBadge(a.recommendation)}</td>
+        <td data-label="Scores">${scoreBreakdown(a)}${calculationDetails(a)}</td>
         <td data-label="Flags">${Number(a.anomaly_count) ? `<span class="badge sev-medium">${a.anomaly_count} flag${a.anomaly_count > 1 ? "s" : ""}</span>` : '<span class="muted">None</span>'}</td>
         <td class="screening-decision">${screeningDecision(a, a.interview_guidance, closed)}</td>
         <td class="screening-actions"><button class="btn btn-sm" data-view="${a.id}">Details</button>${resumeAction(a)}</td></tr>`).join("")}</tbody></table></div>`
@@ -762,7 +788,7 @@ async function viewJobDetail(view, id) {
     status.innerHTML = `<div class="upload-results" role="status"><b>${okCount} of ${total} résumés screened.</b>
       ${error ? `<p class="notice">${esc(error.message)} ${files.length} file(s) still selected.${error.status === 402 ? ' <a href="#/billing"><b>View plans</b></a>' : ""}</p>` : ""}
       ${results.map((r) => r.ok
-          ? `<div class="result-row"><span class="result-ok">&#10003; ${esc(r.file)} &rarr; ${esc(r.name || "Unnamed")}</span><span>${recBadge(r.recommendation)} <b>${num(r.total_score)}</b>${r.resume_partial ? " · Resume partially read" : ""}${r.review_pending ? " · Needs review" : ""}${r.flags ? ` <span class="badge sev-medium">${r.flags} flag${r.flags > 1 ? "s" : ""}</span>` : ""}</span></div>`
+          ? `<div class="result-row"><span class="result-ok">&#10003; ${esc(r.file)} &rarr; ${esc(r.name || "Unnamed")}</span><span>${r.total_score == null ? "Part of the résumé couldn’t be read" : recBadge(r.recommendation) + " <b>" + num(r.total_score) + "</b>"}${r.review_pending ? " · Needs review" : ""}${r.flags ? ` <span class="badge sev-medium">${r.flags} flag${r.flags > 1 ? "s" : ""}</span>` : ""}</span></div>`
           : `<div class="result-row"><span class="result-fail">&#10007; ${esc(r.file)}</span><span class="result-fail">${esc(r.error)}</span></div>`).join("")}</div>`;
     try {
       if (okCount) await reload();
@@ -776,7 +802,9 @@ async function viewJobDetail(view, id) {
 
 function renderEvidence(title, rows) {
   return `<section class="role-criteria"><h4>${esc(title)}</h4><ul class="evidence-list">${rows.map((row) =>
-    `<li><b>${esc(row.label)}</b> · ${esc(row.state)}${row.required == null ? "" : row.required ? " · Required" : " · Preferred"}<div class="muted">${esc(row.evidence)}</div></li>`).join("")}</ul></section>`;
+    `<li><b>${esc(row.label)}</b> ${row.state ? " · " + esc(row.state) : ""}${row.required == null ? "" : row.required ? " · Required" : " · Preferred"}<div class="muted">${esc(row.evidence)}</div>
+    ${row.basis ? `<small>${esc(row.basis)} · ${Number(row.points)} points${row.last_used ? ` · Last evidenced ${esc(row.last_used.slice(0, 7))}` : ""}</small>` : ""}
+    ${row.source ? portfolioAnchor(row.source, "O*NET task reference") : ""}</li>`).join("")}</ul></section>`;
 }
 
 function portfolioAnchor(url, label) {
@@ -786,38 +814,6 @@ function portfolioAnchor(url, label) {
     if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) return "";
     return `<a class="btn btn-sm" href="${esc(parsed.href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`;
   } catch { return ""; }
-}
-
-function reviewForm(applicant, job, suggestions) {
-  const review = applicant.review || {}, original = applicant.extracted_evidence || {}, degree = applicant.education?.[0] || {};
-  return `<details class="role-criteria">
-    <summary>Review evidence and portfolio</summary>
-    <form id="app-review" class="form">
-      ${suggestions.length ? `<div><p class="section-title">Possible spelling in the résumé</p>
-        ${suggestions.map((item) => `<div class="result-row"><span>${bulbIcon}${esc(item.typed)} → <b>${esc(item.suggested)}</b><br><small>${esc(item.excerpt)}</small></span>
-        <button type="button" class="btn btn-sm" data-confirm-skill="${esc(item.suggested)}">Add to reviewed skills</button></div>`).join("")}</div>` : ""}
-      <label>Confirmed skills (comma separated)<input name="skills" value="${esc((applicant.skills || []).join(", "))}"></label>
-      <label class="check"><input type="checkbox" name="confirm_skills" ${review.skills ? "checked" : ""}> Use this list as reviewed. A removed skill will no longer be matched from text.</label>
-      <label class="check"><input type="checkbox" name="correct_education"> Replace the parsed education with a verified qualification</label>
-      <div class="grid-2">
-        <label>Degree title<input name="degree" maxlength="160" value="${esc(degree.degree || "")}"></label>
-        <label>Field of study<input name="field" maxlength="120" value="${esc(degree.field || "")}"></label>
-        <label>Education level<select name="education_level">${EDU_OPTIONS.map((level) =>
-          `<option ${level === (degree.level === "Associate/Vocational" ? "Associate" : degree.level || "Any") ? "selected" : ""}>${esc(level)}</option>`).join("")}</select></label>
-        <label>Verified total years<input type="number" name="total_years" min="0" max="80" step="0.1" value="${esc(review.total_years ?? "")}" placeholder="Blank to use résumé evidence"></label>
-        ${job.relevant_terms?.length ? `<label>Verified relevant years<input type="number" name="relevant_years" min="0" max="80" step="0.1"
-          value="${JSON.stringify(review.relevant_terms) === JSON.stringify(job.relevant_terms) ? esc(review.relevant_years ?? "") : ""}" placeholder="Blank to use résumé evidence"></label>` : ""}
-      </div>
-      ${job.credential_name ? `<label class="check"><input type="checkbox" name="credential_verified" ${review.verified_credential === job.credential_name ? "checked" : ""}> I verified ${esc(job.credential_name)}</label>` : ""}
-      <label>Portfolio URL<input name="portfolio_url" type="url" maxlength="2048" value="${esc(applicant.portfolio_url || "")}" placeholder="https://..."></label>
-      ${applicant.resume_links?.length ? `<label>Links found in the PDF<select id="resume-links"><option value="">Select a link to copy</option>${applicant.resume_links.map((url) => `<option value="${esc(url)}">${esc(url)}</option>`).join("")}</select></label>` : ""}
-      <label class="check"><input type="checkbox" name="portfolio_reviewed" ${applicant.portfolio_url && review.reviewed_portfolio === applicant.portfolio_url ? "checked" : ""}> I reviewed this portfolio</label>
-      <label>Recruiter notes<textarea name="notes" maxlength="1000">${esc(review.notes || "")}</textarea></label>
-      ${applicant.extracted_evidence ? `<details><summary>Original extracted evidence</summary><p>${esc((original.skills || []).join(", ") || "No original skills extracted.")}</p>
-        <p>${esc((original.education || []).map((item) => item.degree || item.level || "").join(" · ") || "No original education extracted.")}</p>
-        <p>${esc((original.experience || []).map((item) => `${item.title || ""} (${item.start || "?"} to ${item.end || "?"})`).join(" · ") || "No original work entries extracted.")}</p></details>` : ""}
-      <div><button class="btn btn-primary" type="submit">Save review and rescore</button></div>
-    </form></details>`;
 }
 
 // ====================================================== applicant detail
@@ -835,7 +831,8 @@ async function applicantModal(id, onChange) {
   if (!modal.isConnected) return;
   const { applicant: a, result: r, anomalies: flags, job } = data;
   const closed = job.status === "closed";
-  const cls = r ? scoreClass(r.total_score) : "weak";
+  const hasScore = r?.total_score != null;
+  const cls = hasScore ? scoreClass(r.total_score) : "weak";
   const dash = r ? (Number(r.total_score) / 100) * 377 : 0;
   const edu = a.education || [], exp = a.experience || [];
 
@@ -843,21 +840,22 @@ async function applicantModal(id, onChange) {
   $(".modal-body", root).innerHTML = `
     <section class="applicant-overview" aria-label="Screening overview"><div class="detail-top">
       <div class="ring"><svg viewBox="0 0 140 140"><circle class="bg" cx="70" cy="70" r="60"/><circle class="fg" cx="70" cy="70" r="60" stroke="${RING_COLORS[cls]}" stroke-dasharray="${dash} 377"/></svg>
-        <div class="num"><div>${r ? num(r.total_score) : "-"}<small>score</small></div></div></div>
-      <div class="applicant-score-details"><div class="applicant-statuses">${r ? recBadge(r.recommendation) : ""}<span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span></div>
+        <div class="num"><div>${hasScore ? num(r.total_score) : "—"}<small>score</small></div></div></div>
+      <div class="applicant-score-details"><div class="applicant-statuses">${hasScore ? recBadge(r.recommendation) : ""}<span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span></div>
         <div class="muted" style="margin-bottom:12px">Applied for <b style="color:var(--ink)">${esc(job.title)}</b>${a.file_name ? ` &middot; ${esc(a.file_name)}` : ""}</div>
-        ${r ? `<div class="grid-3" style="gap:12px">${[["Skills", r.skills_score, job.weight_skills], ["Education", r.education_score, job.weight_education], ["Experience", r.experience_score, job.weight_experience]].map(([l, v, w]) =>
+        ${hasScore ? `<div class="grid-3" style="gap:12px">${[["Skills", r.skills_score, job.weight_skills], ["Education", r.education_score, job.weight_education], ["Experience", r.experience_score, job.weight_experience]].map(([l, v, w]) =>
           `<div><div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px"><span>${l} <span class="muted">(${w}%)</span></span><span>${num(v)}</span></div><div class="bar ${scoreClass(v)}" style="margin-top:6px"><i style="width:${v}%"></i></div></div>`).join("")}</div>` : ""}</div>
     </div>
 
-    ${r ? `<dl class="applicant-score-cards">
+    ${hasScore ? `<dl class="applicant-score-cards">
       <div><dt>Recruiter-weighted</dt><dd>${num(r.baseline_score)}</dd></div>
       <div><dt>${aiCaption("Random Forest")}</dt><dd>${r.model_score == null ? "Off for this job" : num(r.model_score)}</dd></div>
     </dl>
+    ${calculationDetails(r)}
     ${r.review_pending ? '<p class="applicant-review-note"><span class="badge sev-medium">Required evidence needs review</span></p>' : ""}`
-      : '<div class="notice">Recalculate to obtain a score with the current model.</div>'}
+      : a.resume_partial ? "" : '<div class="notice">Recalculate to obtain a score with the current model.</div>'}
     </section>
-    ${a.resume_partial ? '<div class="notice">Resume partially read. A page was unreadable or the document exceeded the extraction limit. Review the original PDF.</div>' : ""}
+    ${a.resume_partial ? '<div class="notice">Part of the résumé couldn’t be read. View the original PDF or upload a clearer copy.</div>' : ""}
     <section class="applicant-panel applicant-decision">
       <h4>Review decision</h4>
       ${screeningDecision(a, r?.interview_guidance, closed)}
@@ -872,6 +870,7 @@ async function applicantModal(id, onChange) {
           <dt>Phone</dt><dd>${esc(a.phone || "No phone")}</dd>
           ${a.location ? `<dt>Location</dt><dd>${esc(a.location)}</dd>` : ""}</dl>
         ${portfolioAnchor(a.portfolio_url, "View portfolio")}
+        ${(a.resume_links || []).filter((url) => url !== a.portfolio_url).map((url, index) => portfolioAnchor(url, `Résumé link ${index + 1}`)).join(" ")}
       </section>
       <section class="applicant-panel">
         <h4>Skills</h4>
@@ -879,6 +878,8 @@ async function applicantModal(id, onChange) {
         <p class="section-title">Skills not confirmed</p><div style="margin-bottom:14px">${(r.missing_skills || []).map((s) => `<span class="pill miss">${esc(s)}</span>`).join("") || '<span class="muted">None - all required skills found</span>'}</div>` : ""}
         <p class="section-title">All extracted skills</p><div>${(a.skills || []).map((s) => `<span class="pill">${esc(s)}</span>`).join("") || '<span class="muted">None found</span>'}</div>
       </section>
+      ${r?.interview_guidance?.calculation?.inferred_skills?.length ?
+        renderEvidence("Skills inferred from duties and projects", r.interview_guidance.calculation.inferred_skills) : ""}
       <section class="applicant-panel">
         <h4>Professional background</h4>
         <p class="section-title">Education</p>
@@ -886,7 +887,7 @@ async function applicantModal(id, onChange) {
         <p class="section-title">Experience &middot; ${Number(a.total_experience_years)} yrs total</p>
         <div class="timeline">${exp.map((e) => `<div><b>${esc(e.title || "Role not stated")}</b><span>${[e.company, [e.start, e.end].filter(Boolean).join(" - ")].filter(Boolean).map(esc).join(" &middot; ")}</span></div>`).join("") || '<span class="muted">No work experience found</span>'}</div>
       </section>
-      ${r ? `<section class="applicant-panel">
+      ${hasScore ? `<section class="applicant-panel">
         <h4>Strengths &amp; concerns</h4>
         ${((r.strengths || []).length || (r.concerns || []).length) ? `
           <p class="section-title">Strengths</p><ul class="list-clean" style="margin-bottom:16px">${(r.strengths || []).map((s) => `<li>${esc(s)}</li>`).join("") || "<li class='muted'>None noted</li>"}</ul>
@@ -895,11 +896,14 @@ async function applicantModal(id, onChange) {
     </div>
 
     ${r?.qualification_checks?.length ? renderEvidence("Qualification checks", r.qualification_checks) : ""}
-    ${r?.evidence?.length ? renderEvidence("Résumé evidence for skills", r.evidence) : ""}
-    ${closed ? '<p class="sub">Reopen screening to update evidence or change a decision.</p>' : reviewForm(a, job, r?.interview_guidance?.typo_suggestions || [])}
+    ${hasScore && r.evidence?.length ? renderEvidence("Résumé evidence for skills", r.evidence) : ""}
+    ${closed ? '<p class="sub">Reopen screening to change a decision.</p>' : ""}
     <section class="applicant-panel"><h4>Anomaly detection <small>${flags.filter((f) => f.type !== "system").length}</small></h4>
       ${flags.length ? flags.map((f) => `<div class="flag">${sevBadge(f.severity)}<div><b style="font-size:12px;color:var(--muted);text-transform:uppercase">${f.type === "system" ? "System" : esc(typeLabel(f.type))}</b><div>${esc(f.message)}</div></div></div>`).join("")
         : '<div class="notice" style="background:var(--green-soft);color:var(--green)">No missing, duplicate or inconsistent information detected.</div>'}</section>
+    <details class="calculation"><summary>How flags are assigned</summary>
+      <p>Flags use rules and do not change the score. High includes a missing name, no skill evidence, duplicate email or phone, or an end date before the start date. Medium includes missing education or email, a date conflict, or 12+ months of overlapping jobs. Low includes missing or incomplete phone numbers, company names, or dates.</p>
+    </details>
     <p class="report-note">Scores and recommendations are AI-assisted estimates to support your review. They do not replace your judgment, and the final hiring decision is yours.</p>`;
 
   $(".modal", root).insertAdjacentHTML("beforeend", `<div class="modal-foot">
@@ -908,44 +912,6 @@ async function applicantModal(id, onChange) {
       <button class="btn" id="d-rescreen" ${closed ? "disabled" : ""}>Recalculate score</button><button class="btn btn-primary" id="d-close">Close</button></div>`);
 
   const refresh = () => { onChange ? onChange() : route(); };
-  const review = $("#app-review", root);
-  if (review) {
-    $$("[data-confirm-skill]", review).forEach((button) => button.onclick = () => {
-      const input = review.elements.skills;
-      const skills = input.value.split(",").map((skill) => skill.trim()).filter(Boolean);
-      if (!skills.some((skill) => skill.toLowerCase() === button.dataset.confirmSkill.toLowerCase())) {
-        skills.push(button.dataset.confirmSkill);
-      }
-      input.value = skills.join(", ");
-      review.elements.confirm_skills.checked = true;
-      button.disabled = true;
-      button.textContent = "Added. Save review to apply.";
-    });
-    $("#resume-links", root)?.addEventListener("change", (event) => {
-      if (event.target.value) {
-        review.elements.portfolio_url.value = event.target.value;
-        review.elements.portfolio_reviewed.checked = false;
-      }
-    });
-    review.elements.portfolio_url.addEventListener("input", () => { review.elements.portfolio_reviewed.checked = false; });
-    review.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const body = Object.fromEntries(new FormData(review).entries());
-      body.skills = body.skills.split(",").map((skill) => skill.trim()).filter(Boolean);
-      body.confirm_skills = review.elements.confirm_skills.checked;
-      if (!body.correct_education) ["degree", "field", "education_level"].forEach((key) => { delete body[key]; });
-      if (review.elements.credential_verified) body.credential_verified = review.elements.credential_verified.checked;
-      body.portfolio_reviewed = review.elements.portfolio_reviewed.checked;
-      const button = review.querySelector('[type="submit"]');
-      button.disabled = true;
-      try {
-        await api(`/applicants/${id}/review`, { method: "PUT", body });
-        toast("Review saved and score updated.", "success");
-        refresh();
-        applicantModal(id, onChange);
-      } catch (error) { toast(error.message, "error"); button.disabled = false; }
-    });
-  }
   $("#d-close", root).onclick = () => closeModal();
   wireScreeningDecisions(root, () => { refresh(); applicantModal(id, onChange); });
   wireResumeActions(root, () => { refresh(); applicantModal(id, onChange); });
@@ -1007,6 +973,9 @@ async function viewReports(view, jobId) {
           <div class="stat"><div class="label">Highest score</div><div class="value">${num(s.highest)}</div></div>
           <div class="stat warn"><div class="label">Flagged</div><div class="value">${s.flagged}</div></div></div>
         <div class="rec-cards">${recs.map(([n, c]) => `<div class="${c}"><b>${s.by_recommendation[n] || 0}</b>${n}</div>`).join("")}</div>
+        <details class="calculation"><summary>How report numbers are calculated</summary>
+          <p>Average = sum of ranked scores ÷ ranked applicants. Highest = maximum ranked score. Flagged = applicants with at least one flag. Match counts use the score bands. Incomplete new scans are excluded from ranked scores.</p>
+        </details>
         ${s.skill_gaps.length ? `<p class="section-title" style="margin-top:20px">Most common skill gaps</p><div>${s.skill_gaps.map((g) => `<span class="pill miss">${esc(g.skill)} &middot; ${g.count}</span>`).join("")}</div>` : ""}
       </div>
       <div class="card"><h3>Applicant rankings &amp; AI recommendations</h3>
@@ -1015,7 +984,7 @@ async function viewReports(view, jobId) {
           <div class="sub">${esc(a.email || "")}</div>
           <span class="badge b-${esc(a.status)}">${esc(decisionLabel(a.status))}</span>
           <button class="btn btn-sm no-print" data-applicant="${a.id}">View details</button></div>
-          <div class="report-scores"><p class="decision-caption">Overall score</p>${scoreCell(a.total_score)}${scoreBreakdown(a)}</div>
+          <div class="report-scores"><p class="decision-caption">Overall score</p>${scoreCell(a.total_score)}${scoreBreakdown(a)}${calculationDetails(a)}</div>
           <div class="report-guidance"><p class="decision-caption">${aiCaption("AI Recommendation")}</p>${recommendationCard(a.interview_guidance)}</div>
         </article>`).join("")}</div>`
           : emptyState("No applicants yet", "Upload resumes on the job page to generate rankings.")}

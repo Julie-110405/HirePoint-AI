@@ -19,11 +19,18 @@ def recommendation_for(total):
 
 
 def interview_guidance(result, candidate):
+    if not result:
+        return None
     score = result.get("total_score")
     if score is None:
         return None
     label, status, reason = RECOMMENDATIONS[recommendation_for(score)]
-    suggestions = (result.get("interview_guidance") or {}).get("typo_suggestions") or []
+    stored = result.get("interview_guidance") or {}
+    calculation = stored.get("calculation")
+    suggestions = stored.get("typo_suggestions") or []
+    if candidate.get("resume_partial") and calculation:
+        return {"label": "Needs Further Review", "reason": "Part of the résumé couldn’t be read. Ranking is withheld until the complete PDF can be read.",
+                "suggested_status": "new", "calculation": calculation, "typo_suggestions": suggestions}
     checks = result.get("qualification_checks") or []
     pending = [check["label"] for check in checks if check.get("required") and check.get("state") == "Needs review"]
     notes = [reason]
@@ -37,7 +44,7 @@ def interview_guidance(result, candidate):
         notes.append("The available education evidence falls short of the configured requirement.")
     if result.get("experience_score") is not None and result["experience_score"] < 100:
         notes.append("The available experience evidence falls short of the configured requirement.")
-    return {"label": label, "reason": " ".join(notes), "suggested_status": status, "typo_suggestions": suggestions}
+    return {"label": label, "reason": " ".join(notes), "suggested_status": status, "typo_suggestions": suggestions, "calculation": calculation}
 
 
 def decision_status(candidate, guidance):
@@ -53,6 +60,8 @@ def present_recommendation(result, job, candidate):
         return None
     name = candidate.get("full_name") or "This applicant"
     job_title = job["title"]
+    if candidate.get("resume_partial") and guidance.get("calculation"):
+        return guidance
     reason = [f"{name} scored {float(result['total_score']):g}/100 for {job_title}.", guidance["reason"]]
     if result.get("matched_skills"):
         reason.append(f"Matched skills: {', '.join(result['matched_skills'])}.")

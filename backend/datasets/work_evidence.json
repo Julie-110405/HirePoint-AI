@@ -1,0 +1,19 @@
+{
+  "sources": {
+    "web": "https://www.onetonline.org/search/task/choose/15-1254.00",
+    "payroll": "https://www.onetonline.org/link/summary/43-3051.00",
+    "accounting": "https://www.onetonline.org/link/summary/43-3031.00"
+  },
+  "skills": [
+    {"names": ["backend", "backend development", "server-side development", "api development", "web api development"], "verb": "creat|design|build|built|implement|develop|maintain|writ|wrot|deploy", "task": "api endpoints?|http endpoints?|server[- ]side (?:logic|services?|applications?)|web services?", "source": "web"},
+    {"names": ["frontend", "frontend development", "web ui development", "web interface development"], "verb": "creat|design|build|built|implement|develop|maintain", "task": "(?:responsive|web|user) (?:interfaces?|pages?|layouts?)|frontend components?|front-end components?", "source": "web"},
+    {"names": ["database development", "database design"], "verb": "creat|design|build|built|implement|develop", "task": "(?:relational |web application )?databases?|database schemas?|(?:relational )?data models?", "source": "web"},
+    {"names": ["payroll", "payroll processing", "wage calculation"], "verb": "calculat|comput|process|prepar|reconcil|verif", "task": "wages?|salary payments?|salaries|(?:employee )?payroll|paychecks?|pay slips?", "source": "payroll"},
+    {"names": ["bank reconciliation", "account reconciliation", "reconciliation"], "verb": "match|compar|verif|reconcil|balanc", "task": "bank statements?|bank transactions?|cash balances?|bank balances?|ledger (?:entries|balances)", "source": "accounting"}
+  ],
+  "roles": [
+    {"family": "web", "pattern": "(?:(?:front|back|full)[ -]?(?:end|stack)|web) (?:(?:software|web) )?(?:developers?|engineers?|programmers?)", "skills": ["backend", "frontend", "database development"], "source": "web"},
+    {"family": "payroll", "pattern": "payroll (?:assistants?|clerks?|coordinators?|representatives?|specialists?|technicians?|analysts?|officers?|managers?)|timekeepers?", "skills": ["payroll"], "source": "payroll"},
+    {"family": "accounting", "pattern": "(?:accounting|bookkeeping) (?:clerks?|assistants?|specialists?)|bookkeepers?", "skills": ["bank reconciliation"], "source": "accounting"}
+  ]
+}

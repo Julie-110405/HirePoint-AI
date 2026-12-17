@@ -9,6 +9,7 @@ import io
 import logging
 import os
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import wraps
@@ -33,7 +34,7 @@ import db
 import plans
 import scoring
 from skill_typos import job_suggestions
-from resume_parser import read_resume
+from resume_parser import OCR_BUDGET, ocr_binary, read_resume
 from qualifications import safe_url
 from recommendations import decision_status, present_recommendation, recommendation_for
 from interviewer_email import build_handoff, PDF_LIMIT
@@ -189,7 +190,8 @@ def sanitize_parsed(p):
         if not isinstance(e, dict):
             continue
         experience.append({"title": clean_str(e.get("title"), 160), "company": clean_str(e.get("company"), 160),
-                           "start": clean_str(e.get("start"), 20), "end": clean_str(e.get("end"), 20)})
+                           "start": clean_str(e.get("start"), 20), "end": clean_str(e.get("end"), 20),
+                           "duties": clean_list(e.get("duties"), 30, 320)})
     try:
         stated = max(0.0, min(60.0, float(p.get("total_experience_years") or 0)))
     except (TypeError, ValueError):
@@ -236,8 +238,9 @@ def screen_applicant(job, applicant, insights):
         "SELECT id, full_name, email, phone, file_hash FROM applicants WHERE job_id=%s AND id<>%s",
         (job["id"], applicant["id"]))
     extracted = applicant.get("extracted_evidence") or {}
-    flags = anomaly.detect({**applicant, "matched_skills": scores["matched_skills"]},
-                           job, others, extracted.get("stated_years"))
+    flags = (anomaly.check_duplicates(applicant, others) if applicant.get("resume_partial")
+             else anomaly.detect({**applicant, "matched_skills": scores["matched_skills"]},
+                                 job, others, extracted.get("stated_years")))
     db.query("DELETE FROM anomalies WHERE applicant_id=%s", (applicant["id"],))
     for flag in flags:
         db.query("INSERT INTO anomalies (applicant_id, type, severity, message) VALUES (%s,%s,%s,%s)",
@@ -245,14 +248,14 @@ def screen_applicant(job, applicant, insights):
     return scores, flags
 
 
-def process_resume(job_id, file_storage):
+def process_resume(job_id, file_storage, ocr_deadline):
     data = file_storage.read()
     filename = secure_filename(file_storage.filename or "resume.pdf") or "resume.pdf"
     if not data:
         raise ValueError("File is empty.")
     if len(data) > 10 * 1024 * 1024:
         raise ValueError("File is larger than 10 MB.")
-    text, links, partial = read_resume(data)
+    text, links, partial = read_resume(data, ocr_deadline)
     file_hash = hashlib.sha256(data).hexdigest()
     raw, _ = ai_service.analyze_resume(text)
     parsed = sanitize_parsed(raw)
@@ -282,8 +285,8 @@ def process_resume(job_id, file_storage):
         db.query("INSERT INTO applicant_resume_files (applicant_id, pdf) VALUES (%s,%s)", (row["id"], data))
         scores, flags = screen_applicant(job, row, plan["ai_insights"])
         db.query("INSERT INTO screening_usage (applicant_id, user_id) VALUES (%s,%s)", (row["id"], g.user_id))
-    return {"id": row["id"], "name": parsed["full_name"], "total_score": scores["total_score"],
-            "recommendation": scores["recommendation"], "flags": len(flags),
+    return {"id": row["id"], "name": parsed["full_name"], "total_score": None if partial else scores["total_score"],
+            "recommendation": None if partial else scores["recommendation"], "flags": len(flags),
             "review_pending": scores["review_pending"], "resume_partial": partial,
             "interview_guidance": present_recommendation(scores, job, row)}
 
@@ -337,8 +340,8 @@ def dashboard():
              (SELECT COUNT(*) FROM jobs WHERE user_id=%(u)s AND status='open')        AS open_jobs,
              (SELECT COUNT(*) FROM jobs WHERE user_id=%(u)s)                           AS total_jobs,
              (SELECT COUNT(*) FROM applicants a JOIN jobs j ON j.id=a.job_id WHERE j.user_id=%(u)s) AS total_applicants,
-             (SELECT COALESCE(ROUND(AVG(r.total_score),1),0) FROM screening_results r JOIN jobs j ON j.id=r.job_id
-                WHERE j.user_id=%(u)s AND r.baseline_score IS NOT NULL)                 AS avg_score,
+             (SELECT COALESCE(ROUND(AVG(r.total_score),1),0) FROM screening_results r JOIN applicants a ON a.id=r.applicant_id JOIN jobs j ON j.id=r.job_id
+                WHERE NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL) AND j.user_id=%(u)s AND r.baseline_score IS NOT NULL)                 AS avg_score,
              (SELECT COUNT(DISTINCT x.applicant_id) FROM anomalies x JOIN applicants a ON a.id=x.applicant_id
                 JOIN jobs j ON j.id=a.job_id WHERE j.user_id=%(u)s AND x.type<>'system') AS flagged""",
         {"u": uid}, one=True)
@@ -346,7 +349,9 @@ def dashboard():
         """SELECT CASE WHEN r.total_score>=80 THEN 'Strong (80-100)'
                        WHEN r.total_score>=50 THEN 'Possible (50–below 80)'
                        ELSE 'Weak (Below 50)' END AS bucket, COUNT(*) AS count
-           FROM screening_results r JOIN jobs j ON j.id=r.job_id WHERE j.user_id=%s AND r.baseline_score IS NOT NULL GROUP BY 1""", (uid,))
+           FROM screening_results r JOIN applicants a ON a.id=r.applicant_id JOIN jobs j ON j.id=r.job_id
+           WHERE NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL)
+             AND j.user_id=%s AND r.baseline_score IS NOT NULL GROUP BY 1""", (uid,))
     decision_rows = db.query(
         """SELECT a.status, a.decision_reviewed_at, a.full_name, a.education, a.experience,
                   a.review, a.resume_partial, a.portfolio_url, a.resume_links,
@@ -369,16 +374,19 @@ def dashboard():
                   COALESCE(MAX(r.total_score),0) AS top_score
            FROM jobs j LEFT JOIN applicants a ON a.job_id=j.id
                        LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
+             AND NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL)
            WHERE j.user_id=%s GROUP BY j.id ORDER BY j.created_at DESC LIMIT 8""", (uid,))
     top = db.query(
         """SELECT a.id, a.full_name, j.title AS job_title, r.total_score, r.recommendation
            FROM screening_results r JOIN applicants a ON a.id=r.applicant_id JOIN jobs j ON j.id=r.job_id
-           WHERE j.user_id=%s AND r.baseline_score IS NOT NULL ORDER BY r.total_score DESC LIMIT 5""", (uid,))
+           WHERE j.user_id=%s AND r.baseline_score IS NOT NULL
+             AND NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL) ORDER BY r.total_score DESC LIMIT 5""", (uid,))
     for applicant in top:
         applicant["recommendation"] = recommendation_for(applicant["total_score"])
     recent = db.query(
         """SELECT a.id, a.full_name, a.created_at, j.title AS job_title, r.total_score
            FROM applicants a JOIN jobs j ON j.id=a.job_id LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
+             AND NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL)
            WHERE j.user_id=%s ORDER BY a.created_at DESC LIMIT 6""", (uid,))
     return jsonify(stats=stats, distribution=distribution, by_status=by_status, jobs=jobs,
                    top_applicants=top, recent=recent)
@@ -400,9 +408,12 @@ def read_job_payload(d):
         return None, "Invalid education level."
     try:
         exp = float(d.get("min_experience_years") or 0)
+        recency = int(str(d.get("skill_recency_years") or 0))
         ws, we, wx = int(d.get("weight_skills", 50)), int(d.get("weight_education", 20)), int(d.get("weight_experience", 30))
     except (TypeError, ValueError):
         return None, "Experience and weights must be numbers."
+    if not 0 <= recency <= 10:
+        return None, "Choose a skill recency window between 0 and 10 years."
     if not 0 <= exp <= 50:
         return None, "Experience must be between 0 and 50 years."
     if min(ws, we, wx) < 0 or ws + we + wx != 100:
@@ -425,7 +436,7 @@ def read_job_payload(d):
             "relevant_terms": relevant, "experience_required": bool(d.get("experience_required", True)),
             "credential_name": clean_str(d.get("credential_name"), 120),
             "credential_required": bool(d.get("credential_required", True)),
-            "portfolio_mode": portfolio, "model_weight": 50}, None
+            "portfolio_mode": portfolio, "model_weight": 50, "skill_recency_years": recency}, None
 
 
 @app.post("/api/jobs/skill-suggestions")
@@ -443,6 +454,7 @@ def list_jobs():
                   COALESCE(ROUND(AVG(r.total_score),1),0) AS avg_score
            FROM jobs j LEFT JOIN applicants a ON a.job_id=j.id
                        LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
+             AND NOT (a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL)
            WHERE j.user_id=%s GROUP BY j.id ORDER BY j.created_at DESC""", (g.user_id,))
     return jsonify(jobs=rows)
 
@@ -450,7 +462,7 @@ def list_jobs():
 JOB_SETTINGS = ("title", "department", "location", "employment_type", "description", "required_skills",
                 "min_education", "min_experience_years", "weight_skills", "weight_education",
                 "weight_experience", "status", "accepted_fields", "field_required", "relevant_terms",
-                "experience_required", "credential_name", "credential_required", "portfolio_mode", "model_weight")
+                "experience_required", "credential_name", "credential_required", "portfolio_mode", "model_weight", "skill_recency_years")
 
 
 @app.post("/api/jobs")
@@ -475,10 +487,44 @@ def get_job(job_id):
     return jsonify(job=job) if job else err("Job not found.", 404)
 
 
-def screen_job(job):
+def retry_incomplete_resume(applicant, deadline):
+    if not applicant["resume_partial"] or time.monotonic() >= deadline:
+        return applicant
+    saved = db.query("SELECT pdf FROM applicant_resume_files WHERE applicant_id=%s", (applicant["id"],), one=True)
+    if not saved:
+        return applicant
+    try:
+        text, links, partial = read_resume(bytes(saved["pdf"]), deadline)
+    except ValueError:
+        return applicant
+    if partial:
+        return applicant
+    raw, _ = ai_service.analyze_resume(text)
+    parsed = sanitize_parsed(raw)
+    computed = scoring.compute_experience_years(parsed["experience"])
+    years = computed if computed is not None else parsed["stated_years"]
+    review = applicant.get("review") or {}
+    original = applicant.get("extracted_evidence") or {}
+    education = (applicant["education"] if applicant["education"] != original.get("education", applicant["education"])
+                 else parsed["education"])
+    return db.query(
+        """UPDATE applicants SET full_name=%s, email=%s, phone=%s, skills=%s, education=%s,
+           experience=%s, total_experience_years=%s, resume_text=%s, resume_links=%s, resume_partial=FALSE,
+           extracted_evidence=%s WHERE id=%s RETURNING *""",
+        (parsed["full_name"] or applicant["full_name"], parsed["email"] or applicant["email"],
+         parsed["phone"] or applicant["phone"], applicant["skills"] if "skills" in review else parsed["skills"],
+         Json(education), Json(parsed["experience"]),
+         review["total_years"] if review.get("total_years") is not None else years,
+         text, links, Json({**parsed, "computed_total_years": years}), applicant["id"]), one=True)
+
+
+def screen_job(job, *, retry_ocr=False):
     insights = current_plan()["ai_insights"]
     rows = db.query("SELECT * FROM applicants WHERE job_id=%s ORDER BY id", (job["id"],))
+    deadline = time.monotonic() + OCR_BUDGET
     for applicant in rows:
+        if retry_ocr:
+            applicant = retry_incomplete_resume(applicant, deadline)
         screen_applicant(job, applicant, insights)
     return len(rows)
 
@@ -495,6 +541,8 @@ def update_job(job_id):
         old = own_job(job_id, lock=True)
         if not old:
             return err("Job not found.", 404)
+        if "skill_recency_years" not in payload:
+            settings["skill_recency_years"] = old["skill_recency_years"]
         if "status" not in payload:
             settings["status"] = old["status"]
         if old["status"] == settings["status"] == "closed":
@@ -548,7 +596,7 @@ def rescreen_job(job_id):
             return err("Job not found.", 404)
         if job["status"] != "open":
             return err("Reopen screening to recalculate scores.", 409)
-        count = screen_job(job)
+        count = screen_job(job, retry_ocr=True)
     return jsonify(ok=True, rescreened=count)
 
 
@@ -573,12 +621,13 @@ def upload_resumes(job_id):
             return upgrade_err(f"You have {max(left, 0)} resume(s) left this month on the {plan['name']} plan "
                                f"(limit {plan['resumes_per_month']}). Upgrade to keep screening.")
     results = []
+    ocr_deadline = time.monotonic() + OCR_BUDGET
     for f in files:
         name = f.filename or "resume.pdf"
         try:
             if not name.lower().endswith(".pdf"):
                 raise ValueError("Only PDF files are accepted.")
-            results.append({"file": name, "ok": True, **process_resume(job_id, f)})
+            results.append({"file": name, "ok": True, **process_resume(job_id, f, ocr_deadline)})
         except ValueError as e:
             results.append({"file": name, "ok": False, "error": str(e)})
         except Exception:
@@ -598,20 +647,31 @@ SELECT a.id, a.full_name, a.email, a.phone, a.skills, a.total_experience_years, 
        r.baseline_score, r.model_score, r.review_pending, r.interview_guidance, r.qualification_checks, a.resume_partial,
        (SELECT COUNT(*) FROM anomalies x WHERE x.applicant_id=a.id AND x.type<>'system') AS anomaly_count
 FROM applicants a LEFT JOIN screening_results r ON r.applicant_id=a.id AND r.baseline_score IS NOT NULL
-WHERE a.job_id=%s ORDER BY r.total_score DESC NULLS LAST, a.id"""
+WHERE a.job_id=%s
+ORDER BY CASE WHEN a.resume_partial AND r.interview_guidance->'calculation' IS NOT NULL
+              THEN NULL ELSE r.total_score END DESC NULLS LAST, a.id"""
 
 
 def ranked(job):
     rows = db.query(RANKED_SQL, (job["id"],))
     for i, r in enumerate(rows, 1):
-        r["rank"] = i if r["total_score"] is not None else None
+        held = r["resume_partial"] and (r["interview_guidance"] or {}).get("calculation")
+        r["rank"] = i if r["total_score"] is not None and not held else None
         if r["total_score"] is not None:
             r["recommendation"] = recommendation_for(r["total_score"])
         r["interview_guidance"] = present_recommendation(r, job, r)
         r["status"] = decision_status(r, r["interview_guidance"])
+        if held:
+            withhold_score(r)
         for key in ("portfolio_url", "resume_links", "education", "experience", "review", "qualification_checks"):
             del r[key]
     return rows
+
+
+def withhold_score(result):
+    for key in ("total_score", "skills_score", "education_score", "experience_score", "baseline_score",
+                "model_score", "ai_summary", "recommendation"):
+        result[key] = None
 
 
 @app.get("/api/jobs/<int:job_id>/applicants")
@@ -647,6 +707,8 @@ def applicant_detail(applicant_id):
         if stored_band and stored_band != band and summary.startswith(stored_band + " with an overall score"):
             result["ai_summary"] = band + summary[len(stored_band):]
         result["interview_guidance"] = guidance
+        if a["resume_partial"] and guidance.get("calculation"):
+            withhold_score(result)
     a["status"] = decision_status(a, guidance)
     return jsonify(applicant=a, result=result, anomalies=flags, job=job)
 
@@ -701,7 +763,7 @@ def update_applicant_status(applicant_id):
         if job["status"] != "open":
             return err("Reopen screening to change decisions.", 409)
         if follow_ai:
-            score = db.query("SELECT total_score FROM screening_results WHERE applicant_id=%s AND baseline_score IS NOT NULL",
+            score = db.query("SELECT total_score, interview_guidance FROM screening_results WHERE applicant_id=%s AND baseline_score IS NOT NULL",
                              (applicant_id,), one=True)
             if not score:
                 return err("Recalculate the score before following the AI recommendation.", 409)
@@ -809,7 +871,7 @@ def review_applicant(applicant_id):
                             total_years, applicant_id),
                            one=True)
         scores, _ = screen_applicant(job, updated, current_plan()["ai_insights"])
-    return jsonify(ok=True, total_score=scores["total_score"])
+    return jsonify(ok=True, total_score=None if updated["resume_partial"] else scores["total_score"])
 
 
 @app.post("/api/applicants/<int:applicant_id>/rescreen")
@@ -821,8 +883,9 @@ def rescreen_applicant(applicant_id):
             return err("Applicant not found.", 404)
         if job["status"] != "open":
             return err("Reopen screening to recalculate scores.", 409)
+        applicant = retry_incomplete_resume(applicant, time.monotonic() + OCR_BUDGET)
         scores, _ = screen_applicant(job, applicant, current_plan()["ai_insights"])
-    return jsonify(ok=True, total_score=scores["total_score"])
+    return jsonify(ok=True, total_score=None if applicant["resume_partial"] else scores["total_score"])
 
 
 # =============================================================== anomalies
@@ -1001,7 +1064,7 @@ def change_subscription():
 def health():
     try:
         db.query("SELECT baseline_score, interview_guidance FROM screening_results LIMIT 0")
-        db.query("SELECT model_weight, screening_closed_at FROM jobs LIMIT 0")
+        db.query("SELECT model_weight, screening_closed_at, skill_recency_years FROM jobs LIMIT 0")
         db.query("SELECT resume_partial, legacy_screening_status, decision_reviewed_at FROM applicants LIMIT 0")
         db.query("SELECT applicant_id FROM screening_usage LIMIT 0")
         db.query("SELECT applicant_id FROM applicant_resume_files LIMIT 0")
@@ -1017,7 +1080,7 @@ def health():
         model_ok = False
     ready = db_ok and model_ok
     return jsonify(status="ok" if ready else "error", database=db_ok, model_ready=model_ok,
-                   model=ai_service.MODEL, screening_release=6), 200 if ready else 503
+                   model=ai_service.MODEL, ocr_available=bool(ocr_binary()), screening_release=7), 200 if ready else 503
 
 
 # Serve the frontend too when running locally (so one command starts everything).

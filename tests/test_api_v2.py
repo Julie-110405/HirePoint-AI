@@ -47,6 +47,7 @@ def run():
                 with connection.cursor() as cursor:
                     for _ in range(2):
                         cursor.execute((ROOT / "database" / "migration_screening_v2.sql").read_text())
+                        cursor.execute((ROOT / "database" / "migration_screening_v7.sql").read_text())
                     cursor.execute("SELECT COUNT(*) FROM screening_usage")
                     assert cursor.fetchone()[0] == 1
                     cursor.execute("SELECT full_name FROM applicants WHERE id=%s", (old_applicant,))
@@ -102,7 +103,8 @@ def run():
 
             response = upload(job, "nurse_biology.pdf", "nurse_bsn.pdf", "unreadable_resume.pdf")
             weak, strong, invalid = response
-            assert weak["ok"] and strong["ok"] and not invalid["ok"]
+            assert weak["ok"] and strong["ok"] and invalid["ok"]
+            assert invalid["resume_partial"] and invalid["total_score"] is None
             assert strong["total_score"] > weak["total_score"] and strong["review_pending"]
             assert not upload(job, "nurse_bsn.pdf")[0]["ok"]
             aid = strong["id"]
@@ -115,7 +117,7 @@ def run():
             assert detail["applicant"]["total_experience_years"] == 4
             assert not detail["result"]["review_pending"]
             changed = call("PUT", f"/jobs/{job}", auth=headers, json={**payload, "accepted_fields": ["Biology"]}).json
-            assert changed["rescreened"] == 2
+            assert changed["rescreened"] == 3
             assert call("GET", f"/applicants/{aid}", auth=headers).json["result"]["review_pending"]
             call("GET", f"/reports/job/{job}", auth=headers)
 
@@ -176,7 +178,8 @@ def run():
             call("PATCH", screening, 404, other, json={"status": "closed"})
             server.db.query("UPDATE screening_results SET total_score=60 WHERE applicant_id=%s", (partial["id"],))
             possible = call("GET", f"/applicants/{partial['id']}", auth=headers).json
-            assert possible["result"]["recommendation"] == "Possible Match" and possible["applicant"]["status"] == "new"
+            assert possible["result"]["total_score"] is None and possible["applicant"]["status"] == "new"
+            assert possible["result"]["interview_guidance"]["label"] == "Needs Further Review"
             weak = call("GET", f"/applicants/{video_aid}", auth=headers).json
             assert weak["result"]["recommendation"] == "Weak Match" and weak["applicant"]["status"] == "rejected"
             assert call("PATCH", screening, 409, headers, json={"status": "closed"}).json["pending"] == 1
@@ -222,6 +225,25 @@ def run():
             export = call("GET", f"/reports/job/{job}/csv", auth=headers)
             assert b"Required Review Pending" in export.data and b"AI Recommendation" in export.data
             call("GET", "/dashboard", auth=headers)
+
+            new_job = call("POST", "/jobs", 201, headers, json={
+                "title": "Payroll Specialist", "required_skills": ["Payroll"], "min_education": "Any",
+                "min_experience_years": 2, "skill_recency_years": 3,
+            }).json["job"]
+            assert new_job["skill_recency_years"] == 3
+            new_job_id = new_job["id"]
+            with patch("resume_parser.ocr_binary", return_value=None):
+                held = upload(new_job_id, "v7/scanned.pdf")[0]
+            assert held["ok"] and held["resume_partial"] and held["total_score"] is None
+            listing = call("GET", f"/jobs/{new_job_id}/applicants", auth=headers).json["applicants"][0]
+            assert listing["rank"] is None and listing["status"] == "new"
+            if server.ocr_binary():
+                call("POST", f"/applicants/{held['id']}/rescreen", auth=headers)
+                recovered = call("GET", f"/jobs/{new_job_id}/applicants", auth=headers).json["applicants"][0]
+                assert recovered["rank"] == 1 and not recovered["resume_partial"]
+                assert recovered["matched_skills"] == ["Payroll"]
+                assert recovered["interview_guidance"]["calculation"]["experience_years"] == 3
+                assert recovered["interview_guidance"]["calculation"]["recency_years"] == 3
         finally:
             pool = getattr(sys.modules.get("db"), "_pool", None)
             if pool:

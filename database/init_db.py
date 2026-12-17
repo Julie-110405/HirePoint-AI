@@ -26,4 +26,7 @@ with psycopg2.connect(url) as conn:
 with psycopg2.connect(url) as conn:
     with conn.cursor() as cur:
         cur.execute((folder / "migration_screening_v2.sql").read_text(encoding="utf-8"))
+with psycopg2.connect(url) as conn:
+    with conn.cursor() as cur:
+        cur.execute((folder / "migration_screening_v7.sql").read_text(encoding="utf-8"))
 print("Database tables created successfully.")

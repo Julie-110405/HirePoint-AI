@@ -43,3 +43,11 @@ See [EXTERNAL_LICENSE.txt](EXTERNAL_LICENSE.txt) for attribution and MIT terms. 
 - [O\*NET OnLine: Tutors](https://www.onetonline.org/link/summary/25-3041.00)
 
 The occupational sites are references. The CSV rows are simulated and the job requirements are example recruiter settings. For independent comparison, have reviewers label fictional or consented resume-to-job pairs, keep applicants out of both training and test where they overlap, and compare the weighted rule baseline and hybrid on the same untouched test cases. The supplied synthetic evaluation measures the model's ability to reproduce generated labels. Confirm the dataset format with the instructor if a public dataset is required.
+
+## Work-duty evidence and ranking checks (V7)
+
+`work_evidence.json` contains hand-authored task-to-skill rules informed by the O*NET occupation pages linked inside the file. It is a deterministic evidence dictionary, with initial coverage for web development, payroll and reconciliation. It never attributes a named technology such as React from a job title or a generic duty. O*NET describes occupational work. It does not prescribe HirePoint's points, recency adjustment, seniority adjustment, or recommendation thresholds. Those are project rules.
+
+The existing Random Forest still uses the six existing feature positions and the supplied feature datasets. The hybrid baseline incorporates the new evidence weighting and recency rules. This release uses the bundled fitted model and requires no retraining. The earlier model evaluation describes the training artifact and dataset holdouts. It is separate from the V7 end-to-end tests of PDF inputs and ranking.
+
+The fictional PDFs under `tests/fixtures/v7/` are separate from model training. Run `python tests/test_work_evidence.py` with English Tesseract installed. It checks ranking differences for work versus school projects, stronger duty evidence, seniority, occupation relevance, and recency. It also checks genuine image-only PDFs, two-column layouts, and a deliberately unreadable scan. The top-five test uses author-labelled sample cases for regression. Its result measures that fixture only. Independent reviewer testing is still needed for claims about general hiring accuracy.

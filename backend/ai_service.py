@@ -5,6 +5,7 @@ from pathlib import Path
 from scoring import level_of, EDU_LABELS, ALIASES
 from ml_service import MODEL
 from qualifications import degree_level, evidence_for
+from work_evidence import experience_sections
 COMMON_SKILLS = [
     "python", "java", "javascript", "typescript", "c++", "c#", "php", "ruby", "go", "kotlin", "swift",
     "html", "css", "react", "angular", "vue", "node.js", "express", "django", "flask", "laravel",
@@ -43,24 +44,7 @@ def _heuristic_parse(text):
             edu.append({"degree": line[:120], "level": EDU_LABELS[level], "field": None,
                         "school": None, "year": int(y.group(0)) if y else None})
     yrs = [float(n) for n in re.findall(r"(\d{1,2}(?:\.\d+)?)\+?\s*(?:years|yrs)\s+(?:of\s+)?(?:relevant\s+|work\s+)?experience", low)]
-    experience = []
-    in_work = False
-    for i, line in enumerate(lines):
-        if re.fullmatch(r"(?:work |professional |employment )?experience|employment history", line, re.I):
-            in_work = True
-            continue
-        if re.fullmatch(r"education|skills|certifications|references|projects|academic background", line, re.I):
-            in_work = False
-        if in_work:
-            date = r"(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+)?(?:19|20)\d{2}(?:[-/]\d{1,2})?"
-            m = re.search(rf"({date})\s*(?:to|[-–—])\s*({date}|present|current)", line, re.I)
-            if m:
-                role = line[:m.start()].strip(" ,–—-|")
-                if not role and i and not re.fullmatch(r"(?:work |professional |employment )?experience|employment history", lines[i-1], re.I):
-                    role = lines[i-1]
-                title, _, company = role.partition(" | ")
-                experience.append({"title": title or "Unspecified", "company": company or None,
-                                   "start": m[1], "end": m[2]})
+    experience, _ = experience_sections(text)
     return {
         "full_name": name, "email": email.group(0) if email else None,
         "phone": phone.group(1).strip() if phone else None, "location": None,

@@ -51,12 +51,8 @@ def main():
     assert links == ["https://example.com/portfolio"] and not partial
     assert read_resume((fixtures / "partial_resume.pdf").read_bytes())[2]
     assert not safe_url("javascript:alert(1)") and not safe_url("https://user:pass@example.com")
-    try:
-        read_resume((fixtures / "unreadable_resume.pdf").read_bytes())
-    except ValueError as exc:
-        assert "No readable text" in str(exc)
-    else:
-        raise AssertionError("Unreadable resume unexpectedly accepted")
+    unreadable_text, _, incomplete = read_resume((fixtures / "unreadable_resume.pdf").read_bytes())
+    assert not unreadable_text and incomplete
     english = {**job, "required_skills": ["Python"], "min_education": "Any",
                "min_experience_years": 0, "accepted_fields": [], "relevant_terms": [],
                "credential_name": None, "model_weight": 0}
@@ -69,8 +65,8 @@ def main():
     assert corrected["skills_score"] == 100
     assert corrected["interview_guidance"]["label"] == "Consider for Interview"
     partial = score_applicant(english, {**typo, "skills": ["Python"], "resume_partial": True})
-    assert partial["interview_guidance"]["label"] == "Consider for Interview"
-    assert "partially read" in partial["interview_guidance"]["reason"]
+    assert partial["interview_guidance"]["label"] == "Needs Further Review"
+    assert "couldn’t be read" in partial["interview_guidance"]["reason"]
     assert job_suggestions(["Pyhton", "C", "C++", "C#", "Java", "JavaScript", "SQL", "MySQL"]) == [
         {"typed": "Pyhton", "suggested": "python"}]
     for group in [("C", "C++", "C#"), ("Java", "JavaScript"), ("SQL", "MySQL")]:
